@@ -15,6 +15,12 @@
   <strong>English</strong>
 </p>
 
+## Try the Windows 2000 shell in this fork
+
+The [`win2k-integration` branch](https://github.com/yuyukkuri/win4wine/tree/win2k-integration) lets you try Windows 2000 Explorer and the logon screen with a Windows 2000 Professional SP4 ISO. It also supports basic Control Panel applets, Wi-Fi, Bluetooth, battery and volume controls in the notification area, and startup and shutdown screens. To use the optional BlackWingCat startup screen, supply the BlackWingCat Extended Kernel package.
+
+Use `scripts/setup.sh --shell win2k` on Debian or Arch Linux, or `scripts/setup-fedora.sh --shell win2k` on Fedora. [Installation instructions](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/INSTALL.md#1-まとめて入れる) · [Windows 2000 shell details](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/docs/win2k.md) · [Upstream proposal (PR #14)](https://github.com/mikuta0407/win4wine/pull/14)
+
 > [!IMPORTANT]
 > **This is a personal, experimental project**, not a finished product for daily use.
 > It has only been tested on a **freshly installed Debian 13** set up with the installation script.

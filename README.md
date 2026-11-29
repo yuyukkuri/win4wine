@@ -15,6 +15,12 @@
   <a href=".github/readme/README.en.md">English</a>
 </p>
 
+## このフォークで試せる Windows 2000 シェル
+
+[`win2k-integration` ブランチ](https://github.com/yuyukkuri/win4wine/tree/win2k-integration) では、Windows 2000 Professional SP4 の ISO を使って、Windows 2000 の Explorer とログオン画面を試せます。基本的なコントロール パネル、タスクトレイの Wi-Fi・Bluetooth・バッテリー・音量、起動と終了の画面にも対応しています。黒翼猫版の起動画面を使う場合は、黒翼猫拡張コアのパッケージを用意してください。
+
+Debian・Arch Linux では `scripts/setup.sh --shell win2k`、Fedora では `scripts/setup-fedora.sh --shell win2k` を入口にします。[導入手順](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/INSTALL.md#1-まとめて入れる)・[Windows 2000 シェルの詳細](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/docs/win2k.md)・[本家への提案（PR #14）](https://github.com/mikuta0407/win4wine/pull/14)
+
 > [!IMPORTANT]
 > **個人の実験的なプロジェクトです。** 日常の作業環境として使えるほど完成してはいません。
 > 動作を確かめているのは、**新しくインストールした Debian 13** に導入スクリプトで入れた場合だけです。
