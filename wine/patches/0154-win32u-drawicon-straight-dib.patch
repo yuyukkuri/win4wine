@@ -1,0 +1,111 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: retain straight alpha when drawing icons into image lists
+
+Purpose: Preserve translucent icon edges in the shell's image lists.
+Windows behavior: DrawIconEx into an unscaled 32-bit DIB preserves the icon's
+straight-alpha pixels.
+Wine before: Alpha blending premultiplied the pixels in storage and the shell
+composited them a second time.
+Change: Copy the icon pixels into the destination DIB on the storage path.
+Scope: Unscaled icons drawn to 32-bit DIB sections.
+---
+ dlls/win32u/cursoricon.c | 79 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 79 insertions(+)
+
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+index 217ac59..7715b0b 100644
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -831,6 +831,81 @@ BOOL WINAPI NtUserGetIconInfo( HICON icon, ICONINFO *info, UNICODE_STRING *modul
+     return ret;
+ }
+ 
++/******************************************************************************
++ *           draw_alpha_icon_straight
++ *
++ * Composite an alpha icon over the bitmap selected in a memory DC, keeping
++ * the result in straight (non-premultiplied) form.  The AlphaBlend path
++ * stores premultiplied pixels, which is right for a display surface but
++ * destroys the image when the destination is a storage bitmap such as an
++ * image list slot: the stored copy is later read back as a straight image,
++ * so every semi-transparent pixel comes out matted or double-premultiplied.
++ * Windows keeps the straight form in a 32bpp DIB section; match that.
++ * Only the unscaled case is handled.  Returns FALSE when the destination
++ * is not a 32bpp DIB section, leaving the caller to fall back to
++ * AlphaBlend.
++ */
++static BOOL draw_alpha_icon_straight( HDC hdc_dest, INT x, INT y,
++                                      HBITMAP alpha, UINT width, UINT height )
++{
++    char buffer[sizeof(BITMAPINFOHEADER) + 2 * sizeof(RGBQUAD)];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    BITMAP bm;
++    HBITMAP bmp, tmp_bmp, old_bmp;
++    HDC dc, tmp_dc;
++    BYTE *src, *bits;
++    UINT i, j;
++    BOOL ret = FALSE;
++
++    if (get_gdi_object_type( hdc_dest ) != NTGDI_OBJ_MEMDC) return FALSE;
++    bmp = NtGdiGetDCObject( hdc_dest, NTGDI_OBJ_SURF );
++    if (!NtGdiExtGetObjectW( bmp, sizeof(bm), &bm )) return FALSE;
++    if (bm.bmBitsPixel != 32 || !bm.bmBits) return FALSE;
++
++    if (!(src = malloc( width * height * 4 ))) return FALSE;
++    dc = NtGdiCreateCompatibleDC( 0 );
++    tmp_dc = NtGdiCreateCompatibleDC( hdc_dest );
++    init_icon_bitmap_info( info, width, height, 32 );
++    tmp_bmp = NtGdiCreateDIBSection( NULL, NULL, 0, info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits );
++    if (dc && tmp_dc && tmp_bmp && export_icon_bitmap( dc, alpha, width, height, 32, src ))
++    {
++        old_bmp = NtGdiSelectBitmap( tmp_dc, tmp_bmp );
++        /* take the current destination pixels, composite over them in
++           straight form, and put the result back */
++        if (NtGdiBitBlt( tmp_dc, 0, 0, width, height, hdc_dest, x, y, SRCCOPY, 0, 0 ))
++        {
++            for (j = 0; j < height; j++)
++            {
++                BYTE *drow = bits + j * width * 4;
++                const BYTE *srow = src + j * width * 4;
++                for (i = 0; i < width; i++)
++                {
++                    const BYTE *s = srow + i * 4;  /* BGRA, premultiplied */
++                    BYTE *d = drow + i * 4;        /* BGRA, straight */
++                    UINT sa = s[3], da = d[3], oa, k;
++                    if (!sa) continue;
++                    oa = sa + da * (255 - sa) / 255;
++                    if (!oa) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
++                    for (k = 0; k < 3; k++)
++                    {
++                        UINT premul = s[k] + (d[k] * da * (255 - sa) + 127 * 255) / (255 * 255);
++                        UINT v = (premul * 255 + oa / 2) / oa;
++                        d[k] = v > 255 ? 255 : (BYTE)v;
++                    }
++                    d[3] = (BYTE)oa;
++                }
++            }
++            ret = NtGdiBitBlt( hdc_dest, x, y, width, height, tmp_dc, 0, 0, SRCCOPY, 0, 0 );
++        }
++        if (old_bmp) NtGdiSelectBitmap( tmp_dc, old_bmp );
++    }
++    if (tmp_bmp) NtGdiDeleteObjectApp( tmp_bmp );
++    if (tmp_dc) NtGdiDeleteObjectApp( tmp_dc );
++    if (dc) NtGdiDeleteObjectApp( dc );
++    free( src );
++    return ret;
++}
++
+ /******************************************************************************
+  *	     NtUserDrawIconEx (win32u.@)
+  */
+@@ -920,6 +995,10 @@ BOOL WINAPI NtUserDrawIconEx( HDC hdc, INT x0, INT y0, HICON icon, INT width,
+         }
+         if (alpha_blend)
+         {
++            if (width == (INT)obj->frame.width && height == (INT)obj->frame.height &&
++                draw_alpha_icon_straight( hdc_dest, x, y, obj->frame.alpha,
++                                          obj->frame.width, obj->frame.height ))
++                goto done;
+             NtGdiSelectBitmap( mem_dc, obj->frame.alpha );
+             if (NtGdiAlphaBlend( hdc_dest, x, y, width, height, mem_dc,
+                                  0, 0, obj->frame.width, obj->frame.height,

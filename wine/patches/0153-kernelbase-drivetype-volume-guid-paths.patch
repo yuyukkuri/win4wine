@@ -1,0 +1,60 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] kernelbase: resolve volume GUID roots in GetDriveTypeW
+
+Purpose: Provide drive names and types in Explorer.
+Windows behavior: A volume GUID path and its drive letter return the same drive
+type.
+Wine before: The drive-type query interpreted the first character as a drive letter
+and returned DRIVE_UNKNOWN.
+Change: Resolve the volume GUID to a mount path before querying the device.
+Scope: Volume GUID roots in GetDriveTypeW and its ANSI wrapper.
+---
+ dlls/kernelbase/volume.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/dlls/kernelbase/volume.c b/dlls/kernelbase/volume.c
+index 1d46b21..8ef82c3 100644
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -547,6 +547,22 @@ UINT WINAPI DECLSPEC_HOTPATCH GetLogicalDriveStringsW( UINT len, LPWSTR buffer )
+ }
+ 
+ 
++/* check whether a root path is a volume GUID path (\\?\Volume{...} or \\.\Volume{...}) */
++static BOOL is_volume_guid_path( LPCWSTR root )
++{
++    static const WCHAR prefix[] = L"Volume{";
++    unsigned int i;
++
++    if (root[0] != '\\' || root[1] != '\\' || (root[2] != '?' && root[2] != '.') || root[3] != '\\')
++        return FALSE;
++    for (i = 0; prefix[i]; i++)
++    {
++        WCHAR c = root[4 + i];
++        if (c != prefix[i] && c != prefix[i] - 'a' + 'A') return FALSE;
++    }
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           GetDriveTypeW   (kernelbase.@)
+  */
+@@ -557,6 +573,18 @@ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
+     NTSTATUS status;
+     HANDLE handle;
+     UINT ret;
++    WCHAR guid_mount_points[MAX_PATH];
++    DWORD guid_mount_points_len;
++
++    /* Windows accepts a volume GUID path (\\?\Volume{...}\) as root and
++       reports the type of the volume it names.  The device queries below
++       only handle DOS-style roots (the mount manager query keys on the
++       drive letter), so resolve the GUID path to one of its mount points
++       first.  On failure keep the original root and the old behavior. */
++    if (root && is_volume_guid_path( root ) &&
++        GetVolumePathNamesForVolumeNameW( root, guid_mount_points, MAX_PATH, &guid_mount_points_len ) &&
++        guid_mount_points[0])
++        root = guid_mount_points;
+ 
+     if (!open_device_root( root, &handle ))
+     {

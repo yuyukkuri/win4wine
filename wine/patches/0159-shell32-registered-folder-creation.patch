@@ -1,0 +1,37 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] shell32: create each shell folder at its registered path
+
+Purpose: Avoid an extra Programs menu in localized profiles.
+Windows behavior: The Start menu enumerates the registered localized Programs
+folder.
+Wine before: Registering a folder whose path was already set created the English
+default directory as well.
+Change: Resolve and create the current registered path when the folder has a
+registry value.
+Scope: Shell folder registration.
+---
+ dlls/shell32/shellpath.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index f242903..67f50a9 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -3156,10 +3156,14 @@ static HRESULT _SHRegisterFolders(HKEY hRootKey, HANDLE hToken,
+         }
+         else
+         {
+-            /* create the default dir, which may be different from the path
+-             * stored in the registry. */
++            /* Create the directory the registry names.  Creating the
++             * table default instead also creates a second, unused
++             * folder wherever setup localised the name (a Japanese
++             * install's Programs folder is not "Programs"), and the
++             * shell then lists that folder as an item of its own in
++             * the Start menu. */
+             SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE,
+-             hToken, SHGFP_TYPE_DEFAULT, path);
++             hToken, SHGFP_TYPE_CURRENT, path);
+         }
+     }
+     if (hUserKey)

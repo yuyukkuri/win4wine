@@ -1,0 +1,37 @@
+From: 舞宮@杳冥電報社 <81225778+yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] server: count active hooks during thread teardown
+
+Purpose: Keep hook accounting balanced when a thread exits during hook dispatch.
+Windows behavior: UnhookWindowsHookEx can remove a hook while a callback is still in
+progress.
+Wine before: A queued hook with a cleared procedure could be counted again as the
+thread or desktop detached.
+Change: Skip hooks with a null procedure during removal and queue count updates.
+Scope: Hook lifetime accounting on the dedicated server.
+---
+ server/hook.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/server/hook.c b/server/hook.c
+index fe3c045..289b7a4 100644
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -311,6 +311,9 @@ static void remove_hook( struct hook *hook )
+     int global = hook->table == desktop->global_hooks;
+     struct thread *thread;
+ 
++    /* An active chain can still reference a hook after it has been removed. */
++    if (!hook->proc) return;
++
+     if (!global)
+         add_queue_hook_count( hook->thread, hook->index, -1 );
+     else LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
+@@ -338,7 +341,7 @@ void add_desktop_hook_count( struct desktop *desktop, struct thread *thread, int
+     {
+         LIST_FOR_EACH_ENTRY( hook, &table->hooks[index], struct hook, chain )
+         {
+-            if (!run_hook_in_thread( hook, thread )) continue;
++            if (!hook->proc || !run_hook_in_thread( hook, thread )) continue;
+             add_queue_hook_count( thread, hook->index, count );
+         }
+     }

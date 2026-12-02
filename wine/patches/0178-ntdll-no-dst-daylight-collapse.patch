@@ -1,0 +1,41 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] ntdll: normalize daylight fields for a zone without DST dates
+
+Purpose: Display the correct time-zone name in Date and Time Properties.
+Windows behavior: For the Tokyo zone the reference system reports zero daylight bias
+and the standard name in both name fields.
+Wine before: Wine retained the registered daylight name and bias even when neither
+transition had a month.
+Change: Normalize the active zone's daylight fields for entries without transitions.
+Scope: Time-zone information for zones without DST dates.
+---
+ dlls/ntdll/unix/system.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 92e601b..2e85dff 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -2852,6 +2852,22 @@ static void find_reg_tz_info(RTL_DYNAMIC_TIME_ZONE_INFORMATION *tzi, const char*
+ 
+         if (match_tz_info( tzi, &reg_tzi ) && match_tz_name( tz_name, &reg_tzi ))
+         {
++            /* A zone whose entry carries no daylight-saving date
++               has no distinct daylight state in the live
++               information: the information Windows itself stores
++               for such a zone carries the standard name as the
++               daylight name and a zero daylight bias (measured on
++               Windows 2000 with the Tokyo zone, whose entry holds
++               a -60 daylight bias), and callers such as the
++               Date/Time applet print the daylight name whenever
++               the returned id is not TIME_ZONE_ID_STANDARD, which
++               includes the no-DST id TIME_ZONE_ID_UNKNOWN. */
++            if (!reg_tzi.StandardDate.wMonth && !reg_tzi.DaylightDate.wMonth)
++            {
++                reg_tzi.DaylightBias = 0;
++                memcpy( reg_tzi.DaylightName, reg_tzi.StandardName,
++                        sizeof(reg_tzi.DaylightName) );
++            }
+             *tzi = reg_tzi;
+             NtClose( subkey );
+             NtClose( key );

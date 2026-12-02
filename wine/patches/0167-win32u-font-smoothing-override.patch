@@ -1,0 +1,51 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: honor disabled font smoothing for synthetic fonts
+
+Purpose: Apply the session's font smoothing setting to synthetic bold and italic
+faces.
+Windows behavior: With FontSmoothing=0, bold MS UI Gothic is bilevel in Windows
+2000.
+Wine before: When ClearType was off, fontconfig gray antialiasing could still apply
+to synthetic styles.
+Change: Extend the external font override to the disabled setting and retain the
+separate ClearType gamma treatment.
+Scope: Font smoothing in an external shell.
+---
+ dlls/win32u/font.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index a2e2ac7..6067657 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4774,11 +4774,20 @@ static UINT init_font_options(void)
+             if (get_key_value( key, "FontSmoothingType", &val ) && val == 2 /* FE_FONTSMOOTHINGCLEARTYPE */)
+             {
+                 font_smoothing = subpixel_orientation;
+-                external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+             }
+             else
+                 font_smoothing = GGO_GRAY4_BITMAP;
+         }
++        /* The session's FontSmoothing value decides how text is rendered,
++           not the face defaults fontconfig supplies: with smoothing off,
++           Windows draws every glyph as a bitmap, but a face whose
++           fontconfig pattern enables antialiasing otherwise keeps a
++           GRAY4 default, and synthetic bold and italic skip even the GASP
++           veto (MS UI Gothic -11 bold measured in gray on the port
++           against the reference Windows 2000 machine, whose bold is a
++           bilevel smear).  Arm the SelectFont override for every
++           smoothing value, not only for ClearType. */
++        external_cleartype = win4wine_external_shell() && font_smoothing != GGO_GRAY4_BITMAP;
+         if (get_key_value( key, "FontSmoothingGamma", &val ) && val)
+         {
+             gamma = min( max( val, 1000 ), 2200 );
+@@ -4793,7 +4802,7 @@ static UINT init_font_options(void)
+     /* XP's ClearType at its default contrast (1400) blends with a gamma of 2.2;
+      * Windows 7's linearly (black on white gives 0, 43, 85, 128, 170, 212 and
+      * 255 on the reference machine, with the same settings). */
+-    if (external_cleartype && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
++    if (external_cleartype && font_smoothing != GGO_BITMAP && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
+     else gamma = 1000 * gamma / 1400;
+     if (gamma != 1000)
+     {

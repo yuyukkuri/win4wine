@@ -1,0 +1,171 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] server: select the console session ID for the emulated version
+
+Purpose: Allow the native power options applet to initialize.
+Windows behavior: On Windows 2000 the interactive console is session zero.
+Wine before: Wineserver assigned session one to tokens even when emulating pre-Vista
+versions.
+Change: Determine the console session from the configured Wine version or the
+registered NT version.
+Scope: Session IDs issued by the dedicated server.
+---
+ server/process.c  |  4 +--
+ server/process.h  |  1 +
+ server/registry.c | 97 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ server/token.c    |  2 +-
+ 4 files changed, 101 insertions(+), 3 deletions(-)
+
+diff --git a/server/process.c b/server/process.c
+index a06aa83..c55f06f 100644
+--- a/server/process.c
++++ b/server/process.c
+@@ -729,7 +729,7 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
+     if (!parent)
+     {
+         process->handles = alloc_handle_table( process, 0 );
+-        process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, default_session_id );
++        process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, get_default_session_id() );
+         process->affinity = ~0;
+     }
+     else
+@@ -1859,7 +1859,7 @@ DECL_HANDLER(grant_process_admin_token)
+         return;
+ 
+     if ((token = token_create_admin( TRUE, SecurityIdentification,
+-                                     TokenElevationTypeDefault, default_session_id )))
++                                     TokenElevationTypeDefault, get_default_session_id() )))
+     {
+         release_object( process->token );
+         process->token = token;
+diff --git a/server/process.h b/server/process.h
+index 7cfcc39..78a565b 100644
+--- a/server/process.h
++++ b/server/process.h
+@@ -153,5 +153,6 @@ static inline int is_wow64_process( struct process *process )
+ }
+ 
+ static const unsigned int default_session_id = 1;
++extern unsigned int get_default_session_id(void);
+ 
+ #endif  /* __WINE_SERVER_PROCESS_H */
+diff --git a/server/registry.c b/server/registry.c
+index 5dd507c..1945ef7 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -1873,6 +1873,103 @@ static void init_supported_machines(void)
+ }
+ 
+ /* registry initialisation */
++/* The session id reported for new tokens follows the emulated
++ * Windows version of the prefix: the console session is session 0
++ * up to Windows 2003, while session 0 is reserved for services
++ * from Windows Vista on.  The version is the one clients resolve
++ * in ntdll's version_init: the "Version" value of the
++ * Software\Wine key of the user's hive ("win2000", "winxp",
++ * "win7", ...).  Falls back to the NT registry version and then
++ * to the historical default when nothing is configured. */
++static int version_name_session_id( const WCHAR *str, data_size_t len )
++{
++    static const char * const pre_vista[] = {
++        "win31", "win95", "win98", "winme", "nt351", "nt40",
++        "win2000", "win2k", "nt2k", "nt2000",
++        "winxp", "winxp64", "win2003", "win2k3", NULL
++    };
++    static const char * const vista_plus[] = {
++        "vista", "winvista", "win2008", "win2k8", "win2008r2",
++        "win2k8r2", "win7", "win8", "win81", "win10", "win11", NULL
++    };
++    char buf[32];
++    unsigned int i;
++
++    if (len >= sizeof(buf)) return -1;
++    for (i = 0; i < len; i++)
++    {
++        if (str[i] >= 'A' && str[i] <= 'Z') buf[i] = str[i] - 'A' + 'a';
++        else if (str[i] < 128) buf[i] = str[i];
++        else return -1;
++    }
++    buf[len] = 0;
++    if (len && buf[len - 1] == 0) buf[len - 1] = 0;
++    for (i = 0; pre_vista[i]; i++) if (!strcmp( buf, pre_vista[i] )) return 0;
++    for (i = 0; vista_plus[i]; i++) if (!strcmp( buf, vista_plus[i] )) return 1;
++    return -1;
++}
++
++unsigned int get_default_session_id(void)
++{
++    static const WCHAR user_w[] = {'U','s','e','r'};
++    static const WCHAR machine_w[] = {'M','a','c','h','i','n','e'};
++    static const WCHAR software_w[] = {'S','o','f','t','w','a','r','e'};
++    static const WCHAR wine_w[] = {'W','i','n','e'};
++    static const WCHAR microsoft_w[] = {'M','i','c','r','o','s','o','f','t'};
++    static const WCHAR winnt_w[] = {'W','i','n','d','o','w','s',' ','N','T'};
++    static const WCHAR curver_w[] = {'C','u','r','r','e','n','t','V','e','r','s','i','o','n'};
++    static const WCHAR version_w[] = {'V','e','r','s','i','o','n'};
++    static const struct unicode_str user_name = { user_w, sizeof(user_w) };
++    static const struct unicode_str machine_name = { machine_w, sizeof(machine_w) };
++    static const struct unicode_str software_name = { software_w, sizeof(software_w) };
++    static const struct unicode_str wine_name = { wine_w, sizeof(wine_w) };
++    static const struct unicode_str microsoft_name = { microsoft_w, sizeof(microsoft_w) };
++    static const struct unicode_str winnt_name = { winnt_w, sizeof(winnt_w) };
++    static const struct unicode_str curver_name = { curver_w, sizeof(curver_w) };
++    static const struct unicode_str value_name = { curver_w, sizeof(curver_w) };
++    static const struct unicode_str version_name = { version_w, sizeof(version_w) };
++    struct key *key, *user_key;
++    struct key_value *value;
++    int index, i;
++
++    if (!root_key) return default_session_id;
++
++    /* the configured version name in each user's Software\Wine key */
++    if ((user_key = find_subkey( root_key, &user_name, &index )))
++    {
++        for (i = 0; i <= user_key->last_subkey; i++)
++        {
++            int id;
++            if (!user_key->subkeys[i]) continue;
++            if (!(key = find_subkey( user_key->subkeys[i], &software_name, &index ))) continue;
++            if (!(key = find_subkey( key, &wine_name, &index ))) continue;
++            if (!(value = find_value( key, &version_name, &index ))) continue;
++            if (value->type != REG_SZ || !value->data) continue;
++            id = version_name_session_id( value->data, value->len / sizeof(WCHAR) );
++            if (id >= 0) return id;
++        }
++    }
++
++    /* fallback: the NT registry version (HKLM ...\CurrentVersion) */
++    if (!(key = find_subkey( root_key, &machine_name, &index ))) return default_session_id;
++    if (!(key = find_subkey( key, &software_name, &index ))) return default_session_id;
++    if (!(key = find_subkey( key, &microsoft_name, &index ))) return default_session_id;
++    if (!(key = find_subkey( key, &winnt_name, &index ))) return default_session_id;
++    if (!(key = find_subkey( key, &curver_name, &index ))) return default_session_id;
++    if (!(value = find_value( key, &value_name, &index ))) return default_session_id;
++    if (value->type != REG_SZ || !value->data) return default_session_id;
++    {
++        const WCHAR *str = value->data;
++        unsigned int major = 0;
++        while ((const char *)str < (const char *)value->data + value->len && *str >= '0' && *str <= '9')
++        {
++            major = major * 10 + (*str - '0');
++            str++;
++        }
++        return major >= 6 ? 1 : 0;
++    }
++}
++
+ void init_registry(void)
+ {
+     static const WCHAR REGISTRY[] = {'\\','R','E','G','I','S','T','R','Y'};
+diff --git a/server/token.c b/server/token.c
+index 5ce7298..0f2051e 100644
+--- a/server/token.c
++++ b/server/token.c
+@@ -1200,7 +1200,7 @@ DECL_HANDLER(create_token)
+     else
+         dacl = default_dacl = create_default_dacl( &domain_users_sid );
+ 
+-    token = create_token( req->primary, default_session_id, user, groups, req->group_count,
++    token = create_token( req->primary, get_default_session_id(), user, groups, req->group_count,
+                           privs, req->priv_count, dacl, NULL, req->primary_group, req->impersonation_level, 0 );
+     if (token)
+     {
