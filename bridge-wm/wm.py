@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import signal
 import struct
+import subprocess
 from Xlib import X, XK, Xatom, Xutil, display, error, protocol
 from Xlib.ext import composite
 from icons import payload as icon_payload
@@ -126,10 +127,17 @@ class Manager:
         self.super_codes.discard(0)
         self.shell_keys = 0
         self.shell_combo = None  # keys pressed with the Windows key under a native client
+        self.security_script = (os.environ.get('WIN4WINE_SECURITY_SCRIPT')
+                                if os.environ.get('WIN4WINE_SHELL') == 'win2k' else None)
+        self.security = None
+        self.delete = self.d.keysym_to_keycode(XK.string_to_keysym('Delete'))
         for code in self.super_codes:
             self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeSync)
         for modifiers in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
             self.root.grab_key(self.escape, X.ControlMask | modifiers, True, X.GrabModeAsync, X.GrabModeSync)
+            if self.security_script and self.delete:
+                self.root.grab_key(self.delete, X.ControlMask | X.Mod1Mask | modifiers, True,
+                                   X.GrabModeAsync, X.GrabModeAsync)
         for w in self.root.query_tree().children:
             if w.get_attributes().map_state == X.IsViewable:
                 self.manage(w)
@@ -176,7 +184,7 @@ class Manager:
         types = self.prop(w, '_NET_WM_WINDOW_TYPE')
         if cls == 'dv2controlhost':
             return 'popup'
-        if cls == 'win4wineproxy':
+        if cls.split('-', 1)[0] == 'win4wineproxy':
             return 'proxy'
         # A top-level WorkerW is not the desktop: XP's Show Desktop moves the
         # desktop's icons into one and raises it over the minimized windows,
@@ -904,7 +912,9 @@ class Manager:
                 op, value, *args = command.read_text().split()
                 i = int(value, 16)
                 c = self.clients.get(i)
-                if op == 'switch' and c and c['kind'] == 'normal':
+                if op == 'desktop-painted' and len(args) == 1:
+                    self.setprop(self.root, '_WIN4WINE_DESKTOP_PAINTED', Xatom.WINDOW, [i, int(args[0], 16)])
+                elif op == 'switch' and c and c['kind'] == 'normal':
                     # Alt+Tab chose this window, which may also be a Wine one.
                     self.focus(c['w'])
                 elif c and c['kind'] == 'normal' and not c['hwnd']:
@@ -955,7 +965,7 @@ class Manager:
                     cls = bytes(self.prop(e.window, '_WIN4WINE_CLASS')).strip(b'\0').lower()
                 except error.XError:
                     cls = b''
-                if cls in (b'win4winestartbutton', b'desktop user picture'):
+                if cls in (b'win4winestartbutton', b'desktop user picture', b'win4wine-security'):
                     self.overlays[e.window.id] = e.window
                     self.restack()
             c = self.clients.get(e.window.id)
@@ -1044,6 +1054,12 @@ class Manager:
             self.shell_key(e)
         elif self.switch is not None and e.type in (X.KeyPress, X.KeyRelease):
             self.switch_event(e)
+        elif (e.type == X.KeyPress and self.security_script and e.detail == self.delete
+              and e.state & (X.ControlMask | X.Mod1Mask) == (X.ControlMask | X.Mod1Mask)):
+            if self.security is None or self.security.poll() is not None:
+                self.d.ungrab_keyboard(e.time)
+                self.d.flush()
+                self.security = subprocess.Popen(['python3', self.security_script], stdin=subprocess.DEVNULL)
         elif e.type == X.KeyPress and e.detail == self.d.keysym_to_keycode(XK.string_to_keysym('F4')):
             if self.active in self.clients:
                 self.close(self.clients[self.active]['w'])

@@ -30,9 +30,13 @@ compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-prof
 compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" -mwindows -luser32
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # XP's logon and log off sounds (session/supervisor.py).
-compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32
+compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32 -ladvapi32
 # The session's keyboard layout follows XP's input languages (session/keyboard.py).
 compile "$root/.local/bridge/keyboard-watch.exe" "$root/session/keyboard-watch.c" -mwindows -lshell32 -ladvapi32
+compile "$root/.local/bridge/win2k-system.exe" "$root/prefix/win2k-system.c" -mwindows -luser32
+compile "$root/.local/bridge/session-end.exe" "$root/session/session-end.c" -mwindows -luser32
+compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
+compile "$root/.local/bridge/win2k-control.cpl" "$root/prefix/win2k-control.c" -shared -Wl,--kill-at -lshell32 -luser32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.

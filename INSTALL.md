@@ -89,6 +89,10 @@ scripts/setup.sh --media /path/to/English-XP.iso --greeter
 
 うまく動いたら、`-ja` を付けたフォルダは消して構いません。
 
+## Windows 2000 のシェル
+
+Windows 2000 Professional SP4 のメディアを用意し、`scripts/setup.sh --shell win2k --media PATH` を実行します。LightDM のログオン画面も使う場合は `--greeter` を付けます。[Windows 2000 の導入と設定](docs/win2k.md)
+
 ## ReactOS のシェル
 
 XP の ISO が無いときは、ReactOS のシェル（クラシックの見た目）を入れられます。

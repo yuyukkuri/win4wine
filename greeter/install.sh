@@ -11,6 +11,10 @@
 #   greeter/install.sh --win7 ASSETS [SESSION]
 #                                Windows 7's logon screen (greeter/win7-greeter.py) from
 #                                extract/win7.py's output; SESSION defaults to windows7-shell
+#   greeter/install.sh --win2k ASSETS LANG [SESSION]
+#                                the same with Windows 2000's logon screen
+#                                (greeter/win2k-greeter.py) from extract/win2k.py's
+#                                output, in LANG (ja or en); SESSION defaults to win2k-shell
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 # Restart LightDM afterwards. Without the XP files the greeter starts lightdm-gtk-greeter.
 set -euo pipefail
@@ -46,6 +50,37 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
     printf '[Seat:*]\ngreeter-session=win7-greeter\nuser-session=%s\n' "${3:-windows7-shell}" | sudo install -Dm644 /dev/stdin "$seat"
     printf 'Installed the Windows 7 logon screen as %s. Settings: /etc/win4wine/win7-greeter.json\n' "$seat"
+    exit 0
+fi
+if [[ ${1:-} == --win2k ]]; then
+    assets=${2:?Usage: greeter/install.sh --win2k ASSETS LANG [SESSION]}
+    lang=${3:?Usage: greeter/install.sh --win2k ASSETS LANG [SESSION]}
+    resources=$share/.local/win2k
+    fonts=(tahoma.ttf tahomabd.ttf)
+    case $lang in
+        ja) fonts+=(msgothic.ttc) ;;
+        en) ;;
+        *) printf 'Unsupported Windows 2000 greeter language: %s\n' "$lang" >&2; exit 2 ;;
+    esac
+    for f in system32/msgina.dll system32/winlogon.exe "${fonts[@]/#/fonts/}"; do
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with extract/win2k.py\n' "$assets/$f" >&2; exit 1; }
+    done
+    sudo install -d -m755 "$share/code" "$resources/system32" "$resources/fonts"
+    sudo install -m644 "$root"/greeter/{welcome,xpres,xdraw,w2kdialog,w2kconfig}.py "$share/code/"
+    sudo install -m755 "$root/greeter/win2k-greeter.py" "$root/greeter/w2k-splash.py" "$share/code/"
+    sudo install -m644 "$assets/system32/msgina.dll" "$assets/system32/winlogon.exe" "$resources/system32/"
+    sudo install -m644 "${fonts[@]/#/"$assets/fonts/"}" "$resources/fonts/"
+    if [[ -f $assets/wallpaper/Winnt.bmp ]]; then
+        sudo install -Dm644 "$assets/wallpaper/Winnt.bmp" "$resources/wallpaper/Winnt.bmp"
+    fi
+    sudo install -d -m755 /etc/win4wine
+    if ! sudo test -f /etc/win4wine/win2k-greeter.json; then
+        printf '{"assets": "%s", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' "$resources" "$lang" |
+            sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
+    fi
+    sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
+    printf '[Seat:*]\ngreeter-session=win2k-greeter\nuser-session=%s\n' "${4:-win2k-shell}" | sudo install -Dm644 /dev/stdin "$seat"
+    printf 'Installed the Windows 2000 logon screen as %s. Settings: /etc/win4wine/win2k-greeter.json\n' "$seat"
     exit 0
 fi
 if [[ ${1:-} == --reactos ]]; then

@@ -92,6 +92,10 @@ scripts/setup.sh --media /path/to/English-XP.iso --greeter
 
 Once it works, you can delete the `-ja` folders.
 
+## Windows 2000 shell
+
+Run `scripts/setup.sh --shell win2k --media PATH` with your 32-bit Windows 2000 Professional SP4 media. Add `--greeter` to install the Windows 2000 logon screen for LightDM. At login, select **Windows 2000 Shell (Wine, X11)**. The setup builds a dedicated Wine profile and prefix for this session.
+
 ## The ReactOS shell
 
 Without an XP ISO, set up ReactOS's shell (classic look):

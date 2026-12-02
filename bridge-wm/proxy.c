@@ -19,7 +19,7 @@
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int x, y, width, height;
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
-    ATOM app_id;
+    ATOM app_id, window_class;
     ATOM relaunch[3]; /* RelaunchCommand, RelaunchIconResource, RelaunchDisplayNameResource */
 };
 static struct client clients[MAX_CLIENTS];
@@ -27,6 +27,7 @@ static struct client clients[MAX_CLIENTS];
 #define CAPTION_REPAINT_TIMER 0x574e
 static HWND previous[MAX_CLIENTS];
 static unsigned previous_count;
+static HICON current_task_icons[MAX_CLIENTS], previous_task_icons[MAX_CLIENTS];
 static WCHAR previous_titles[MAX_CLIENTS][512];
 static WCHAR current_titles[MAX_CLIENTS][512];
 static HWND current[MAX_CLIENTS];
@@ -38,6 +39,7 @@ static HICON default_icon;
 static int syncing;
 static unsigned sequence;
 static BOOL dirty = TRUE;
+static BOOL win2k_startup, win2k_painted;
 static char frames_text[MAX_CLIENTS * 96];
 static BOOL frames_written;
 
@@ -67,6 +69,34 @@ static void command(const char *op, unsigned long xid)
     char data[80];
     snprintf(data, sizeof(data), "%s %lx\n", op, xid);
     write_command(data);
+}
+
+static void win2k_desktop_painted(void)
+{
+    HWND desktop = FindWindowW(L"Progman", NULL), tray = FindWindowW(L"Shell_TrayWnd", NULL), view;
+    unsigned long desktop_xid, tray_xid;
+    DWORD desktop_pid = 0, tray_pid = 0;
+    char message[80];
+
+    if (!IsWindowVisible(desktop) || !IsWindowVisible(tray)) return;
+    GetWindowThreadProcessId(desktop, &desktop_pid);
+    GetWindowThreadProcessId(tray, &tray_pid);
+    if (!desktop_pid || desktop_pid != tray_pid) return;
+    view = FindWindowExW(desktop, NULL, L"SHELLDLL_DefView", NULL);
+    if (!view || !FindWindowExW(view, NULL, L"SysListView32", NULL) ||
+        (!FindWindowExW(tray, NULL, L"Win4WineStartButton", NULL) && !FindWindowExW(tray, NULL, L"Button", NULL)) ||
+        !FindWindowExW(tray, NULL, L"ReBarWindow32", NULL)) return;
+    desktop_xid = (unsigned long)(uintptr_t)GetPropW(desktop, L"__wine_x11_whole_window");
+    tray_xid = (unsigned long)(uintptr_t)GetPropW(tray, L"__wine_x11_whole_window");
+    if (!desktop_xid || !tray_xid) return;
+
+    /* Paint the initialized shell windows before notifying the X11 session.
+     * Their composite backing pixmaps are available even under the status screen. */
+    RedrawWindow(desktop, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    RedrawWindow(tray, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    snprintf(message, sizeof(message), "desktop-painted %lx %lx\n", desktop_xid, tray_xid);
+    write_command(message);
+    win2k_painted = TRUE;
 }
 
 /* The X11 WM moves a native client with its frame itself (wm.py's
@@ -287,6 +317,13 @@ static BOOL windows7_shell(void)
     return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win7");
 }
 
+static BOOL windows2000_shell(void)
+{
+    WCHAR value[8];
+    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
+    return len && len < ARRAYSIZE(value) && !lstrcmpiW(value, L"win2k");
+}
+
 static void shell_key_events(BOOL start)
 {
     static unsigned seen;
@@ -358,21 +395,69 @@ static int contains(HWND *list, unsigned count, HWND hwnd)
     return 0;
 }
 
+static HICON process_icon(HWND hwnd, BOOL large)
+{
+    WCHAR path[2048];
+    DWORD pid, length = ARRAYSIZE(path);
+    HANDLE process;
+    HICON icon = NULL;
+
+    if (!GetWindowThreadProcessId(hwnd, &pid) || pid == GetCurrentProcessId()) return NULL;
+    if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return NULL;
+    if (QueryFullProcessImageNameW(process, 0, path, &length))
+        ExtractIconExW(path, 0, large ? &icon : NULL, large ? NULL : &icon, 1);
+    CloseHandle(process);
+    return icon;
+}
+
+static HICON publish_task_icon(HWND hwnd)
+{
+    HICON icon;
+    if (GetClassLongPtrW(hwnd, GCLP_HICONSM) || GetClassLongPtrW(hwnd, GCLP_HICON)) return NULL;
+    icon = process_icon(hwnd, FALSE);
+    if (icon && !SetPropW(hwnd, L"Win4WineTaskbarIcon", icon))
+    {
+        DestroyIcon(icon);
+        icon = NULL;
+    }
+    return icon;
+}
+
+static void release_task_icon(HWND hwnd, HICON icon)
+{
+    if (!icon) return;
+    RemovePropW(hwnd, L"Win4WineTaskbarIcon");
+    DestroyIcon(icon);
+}
+
 static void shell_events(void)
 {
     unsigned i;
     HWND foreground;
+    BOOL win2k = windows2000_shell();
     current_count = 0;
     EnumWindows(collect, 0);
     for (i = 0; i < current_count; ++i)
     {
         unsigned j;
         for (j = 0; j < previous_count && previous[j] != current[i]; ++j) {}
-        if (j == previous_count) notify(HSHELL_WINDOWCREATED, current[i]);
-        else if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
+        if (j == previous_count)
+        {
+            current_task_icons[i] = win2k ? publish_task_icon(current[i]) : NULL;
+            notify(HSHELL_WINDOWCREATED, current[i]);
+        }
+        else
+        {
+            current_task_icons[i] = previous_task_icons[j];
+            if (wcscmp(previous_titles[j], current_titles[i])) notify(HSHELL_REDRAW, current[i]);
+        }
     }
     for (i = 0; i < previous_count; ++i)
-        if (!contains(current, current_count, previous[i])) notify(HSHELL_WINDOWDESTROYED, previous[i]);
+        if (!contains(current, current_count, previous[i]))
+        {
+            notify(HSHELL_WINDOWDESTROYED, previous[i]);
+            release_task_icon(previous[i], previous_task_icons[i]);
+        }
     foreground = GetForegroundWindow();
     /* A native client with X focus is the active task, whether or not its
      * proxy could take the Win32 foreground. */
@@ -395,6 +480,7 @@ static void shell_events(void)
         last_foreground = foreground;
     }
     memcpy(previous, current, current_count * sizeof(HWND));
+    memcpy(previous_task_icons, current_task_icons, current_count * sizeof(HICON));
     memcpy(previous_titles, current_titles, current_count * sizeof(current_titles[0]));
     previous_count = current_count;
 }
@@ -430,6 +516,31 @@ static HICON read_icon(const WCHAR *path, DWORD expected_size)
     color = CreateDIBSection(NULL, &color_info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
     if (!color || !ReadFile(file, pixels, count * sizeof(DWORD), &bytes, NULL) ||
         bytes != count * sizeof(DWORD)) goto done;
+    if (windows2000_shell())
+    {
+        /* Windows 2000's notification area and taskbar draw an icon
+         * through its mask and colour bitmap only; the colour's alpha
+         * channel takes no part (measured on the reference install).
+         * Composite the partial alpha onto the face colour here, where
+         * the image is still whole, so what the shell draws is the
+         * picture the sender meant. The RGB is now already blended; store
+         * it as opaque so DrawIconEx cannot apply alpha a second time. */
+        DWORD face = GetSysColor(COLOR_3DFACE);
+        DWORD fr = GetRValue(face), fg = GetGValue(face), fb = GetBValue(face);
+        for (i = 0; i < count; ++i)
+        {
+            DWORD a = pixels[i] >> 24;
+            if (a && a != 255)
+            {
+                DWORD r = ((pixels[i] >> 16) & 0xff) * a + fr * (255 - a);
+                DWORD g = ((pixels[i] >> 8) & 0xff) * a + fg * (255 - a);
+                DWORD b = (pixels[i] & 0xff) * a + fb * (255 - a);
+                pixels[i] = 0xff000000 | (((r + 127) / 255) << 16) |
+                            (((g + 127) / 255) << 8) | ((b + 127) / 255);
+            }
+            else if (!a) pixels[i] = 0;
+        }
+    }
     mask_info.header = color_info.bmiHeader;
     mask_info.header.biBitCount = 1;
     mask_info.colors[1].rgbRed = mask_info.colors[1].rgbGreen = mask_info.colors[1].rgbBlue = 255;
@@ -477,6 +588,12 @@ static void client_icon(struct client *c)
     previous_small = c->small_icon;
     c->icon = icon;
     c->small_icon = small_icon;
+    if (c->window_class)
+    {
+        /* Windows 2000's task buttons read the window class icons. */
+        SetClassLongPtrW(c->hwnd, GCLP_HICON, (LONG_PTR)(icon ? icon : default_icon));
+        SetClassLongPtrW(c->hwnd, GCLP_HICONSM, (LONG_PTR)(small_icon ? small_icon : icon ? icon : default_icon));
+    }
     SendMessageW(c->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)(small_icon ? small_icon : icon ? icon : default_icon));
     SendMessageW(c->hwnd, WM_SETICON, ICON_BIG, (LPARAM)(icon ? icon : default_icon));
     /* IDI_APPLICATION is shared and never owned. */
@@ -674,6 +791,48 @@ static void client_app_id(struct client *c)
     c->app_id = atom;
 }
 
+static HWND create_client_window(struct client *client, const WCHAR *title)
+{
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    const WCHAR *class_name = L"Win4WineProxy";
+    HWND hwnd;
+
+    if (windows2000_shell())
+    {
+        WCHAR name[40];
+        WNDCLASSEXW cls = {.cbSize = sizeof(cls), .lpfnWndProc = proxy_proc,
+                           .hInstance = instance, .hIcon = default_icon,
+                           .hIconSm = default_icon};
+
+        swprintf(name, ARRAYSIZE(name), L"Win4WineProxy-%lx", client->xid);
+        cls.lpszClassName = name;
+        if (!(client->window_class = RegisterClassExW(&cls))) return NULL;
+        class_name = MAKEINTATOM(client->window_class);
+    }
+    hwnd = CreateWindowExW(WS_EX_APPWINDOW, class_name, title,
+                            WS_OVERLAPPEDWINDOW, -32000, -32000, 1, 1,
+                            NULL, NULL, instance, (void *)(uintptr_t)client->xid);
+    if (!hwnd && client->window_class)
+    {
+        UnregisterClassW(MAKEINTATOM(client->window_class), instance);
+        client->window_class = 0;
+    }
+    return hwnd;
+}
+
+static void destroy_client(struct client *client)
+{
+    DestroyWindow(client->hwnd);
+    if (client->window_class)
+        UnregisterClassW(MAKEINTATOM(client->window_class), GetModuleHandleW(NULL));
+    if (client->icon) DestroyIcon(client->icon);
+    if (client->small_icon) DestroyIcon(client->small_icon);
+    if (client->app_id) GlobalDeleteAtom(client->app_id);
+    for (unsigned j = 0; j < ARRAYSIZE(client->relaunch); ++j)
+        if (client->relaunch[j]) GlobalDeleteAtom(client->relaunch[j]);
+    memset(client, 0, sizeof(*client));
+}
+
 static void snapshot(void)
 {
     WCHAR path[MAX_PATH + 32];
@@ -700,8 +859,7 @@ static void snapshot(void)
         if (!c->xid)
         {
             c->xid = xid;
-            c->hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"Win4WineProxy", title,
-                WS_OVERLAPPEDWINDOW, -32000, -32000, 1, 1, NULL, NULL, GetModuleHandleW(NULL), (void *)(uintptr_t)xid);
+            c->hwnd = create_client_window(c, title);
             if (!c->hwnd) { c->xid = 0; continue; }
             client_app_id(c);
             /* before the taskbar sees the window: Windows 7's keeps the icon of an
@@ -743,15 +901,7 @@ static void snapshot(void)
     }
     fclose(file);
     for (i = 0; i < MAX_CLIENTS; ++i)
-        if (clients[i].xid && !clients[i].seen)
-        {
-            DestroyWindow(clients[i].hwnd);
-            if (clients[i].icon) DestroyIcon(clients[i].icon);
-            if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
-            if (clients[i].app_id) GlobalDeleteAtom(clients[i].app_id);
-            for (unsigned j = 0; j < 3; j++) if (clients[i].relaunch[j]) GlobalDeleteAtom(clients[i].relaunch[j]);
-            memset(&clients[i], 0, sizeof(clients[i]));
-        }
+        if (clients[i].xid && !clients[i].seen) destroy_client(&clients[i]);
     frame_geometry();
     syncing = 0;
 }
@@ -1973,6 +2123,7 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+    else if (win2k_startup && !win2k_painted && (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_CREATE)) dirty = TRUE;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);
     else if (GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()) dirty = TRUE;
 }
@@ -1986,6 +2137,7 @@ int wmain(int argc, WCHAR **argv)
     UINT_PTR layout_timer = 0;
     if (argc != 2 || wcslen(argv[1]) >= MAX_PATH) return 2;
     wcscpy(directory, argv[1]);
+    win2k_startup = GetEnvironmentVariableW(L"WIN4WINE_DESKTOP_HANDOFF", NULL, 0) != 0;
     {
         WCHAR style[16];
         DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SWITCHER", style, ARRAYSIZE(style));
@@ -2037,6 +2189,7 @@ int wmain(int argc, WCHAR **argv)
             snapshot();
             shell_events();
             tray_sync();
+            if (win2k_startup && !win2k_painted) win2k_desktop_painted();
         }
         if (shell_layout_pending() != !!layout_timer)
         {
@@ -2051,12 +2204,8 @@ int wmain(int argc, WCHAR **argv)
             if (msg.message == WM_QUIT)
             {
                 unsigned i;
-                for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid)
-                {
-                    DestroyWindow(clients[i].hwnd);
-                    if (clients[i].icon) DestroyIcon(clients[i].icon);
-                    if (clients[i].small_icon) DestroyIcon(clients[i].small_icon);
-                }
+                for (i = 0; i < previous_count; ++i) release_task_icon(previous[i], previous_task_icons[i]);
+                for (i = 0; i < MAX_CLIENTS; ++i) if (clients[i].xid) destroy_client(&clients[i]);
                 for (i = 0; i < MAX_TRAY; ++i) if (tray_icons[i].id) tray_remove(&tray_icons[i]);
                 return 0;
             }
