@@ -6,6 +6,8 @@ prefix, Wine and opt-ins, and looks and behaves as one started from the shell.""
 import os
 from pathlib import Path
 
+import dpi
+
 # The shells a session can start. The prefix is made for one of them
 # (prefix/create.py or prefix/reactos.py); its staging step runs before each
 # start. XP's Welcome screen uses images extracted from the XP media.
@@ -28,6 +30,28 @@ def config_dir():
     return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'win4wine'
 
 
+def cursor_paths(env):
+    home = Path(env.get('HOME') or Path.home())
+    data = Path(env.get('XDG_DATA_HOME') or home / '.local/share')
+    system = env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'
+    return [data / 'icons', home / '.icons',
+            *(Path(directory) / 'icons' for directory in system.split(':') if directory),
+            Path('/usr/share/icons'), Path('/usr/share/pixmaps'),
+            *map(Path, filter(None, env.get('XCURSOR_PATH', '').split(':')))]
+
+
+def cursor_theme(env, config, shell):
+    default = f'win4wine-{shell["name"] or "xp"}'
+    names = [config['cursor_theme']] if 'cursor_theme' in config else [default, 'win4wine-xp']
+    paths = cursor_paths(env)
+    for name in names:
+        if not isinstance(name, str) or not name or not name.isascii() or any(c.isspace() or c in '/:' for c in name):
+            continue
+        if any((p / name / 'index.theme').is_file() or (p / name / 'cursors/left_ptr').is_file() for p in paths):
+            return name
+    return None
+
+
 def environment(base, config, shell):
     """BASE with the variables every Wine program of SHELL's session needs
     (CONFIG: its session.json; SHELL: an entry of SHELLS)."""
@@ -37,6 +61,10 @@ def environment(base, config, shell):
     # it a program gets Wine's own behaviour (no Windows 7 Basic frames, for one).
     env = dict(base, WINEPREFIX=str(prefix), WIN4WINE_EXTERNAL_SHELL='1',
                WINEDLLOVERRIDES=f'explorer=b;{shell["module"]}=n;mscoree,mshtml=;uxtheme=b')
+    theme = cursor_theme(env, config, shell)
+    if theme:
+        env.update(XCURSOR_THEME=theme, XCURSOR_SIZE=str(dpi.cursor_size(dpi.prefix_dpi(prefix))),
+                   XCURSOR_PATH=':'.join(dict.fromkeys(map(str, cursor_paths(env)))))
     if shell['folders']:
         # Wine's explorer.exe hands folder windows to the shell's own explorer.
         env['WIN4WINE_FOLDER_SHELL'] = shell['command']

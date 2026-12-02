@@ -21,7 +21,8 @@ from xml.sax.saxutils import escape
 from Xlib import X, display, error
 
 import dpi
-from wineenv import SHELLS, environment
+import display_layout
+from wineenv import SHELLS, cursor_theme, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = Path.home() / '.config/win4wine/session.json'
@@ -71,6 +72,20 @@ class Session:
         # Opt-in: the proxy snaps windows to half of the screen (Win+arrows, dragging to an edge).
         if config.get('window_snap'):
             self.env['WIN4WINE_WINDOW_SNAP'] = '1'
+        self.snip = ROOT / '.local/bridge/snip.exe'
+        self.clipserve = None
+        self.display_watcher = None
+        self.clipman = None
+        for key in ('WIN4WINE_SNIP_SCRIPT', 'WIN4WINE_SNIP_DIR', 'WIN4WINE_CLIP_HISTORY'):
+            self.env.pop(key, None)
+        if not self.compositor and self.snip.is_file():
+            default = self.shell['name'] == 'win2k'
+            if config.get('screen_capture', default) and shutil.which('maim'):
+                self.env['WIN4WINE_SNIP_SCRIPT'] = str(ROOT / 'session/snip.sh')
+                self.env['WIN4WINE_SNIP_DIR'] = str(self.ipc)
+            if (config.get('clipboard_history', default) and shutil.which('xfce4-clipman')
+                    and shutil.which('xfce4-popup-clipman')):
+                self.env['WIN4WINE_CLIP_HISTORY'] = '1'
         self.input_method = config.get('input_method')
         if self.input_method not in (None, 'fcitx5'):
             raise SystemExit('Unsupported input_method')
@@ -91,11 +106,7 @@ class Session:
         self.primary = config.get('primary')
         # XP's cursors (greeter/install.sh installs them as an X cursor theme): winex11
         # shows Windows' standard cursors through the theme, Linux applications use it too.
-        self.cursor_theme = config.get('cursor_theme', 'win4wine-xp')
-        if self.cursor_theme and self.find_cursor_theme(self.cursor_theme):
-            self.env.update(XCURSOR_THEME=self.cursor_theme)
-        else:
-            self.cursor_theme = None
+        self.cursor_theme = cursor_theme(self.env, config, self.shell)
         # Linux applications take the XP shell's UI font: MS UI Gothic on
         # Japanese XP, Tahoma on English XP (the prefix's "language").
         self.linux_font = config.get('linux_font', 'Tahoma' if self.language() == 'en' else 'MS UI Gothic')
@@ -120,7 +131,7 @@ class Session:
         if self.failures < 1 or self.readiness_timeout <= 0:
             raise SystemExit('Invalid recovery limits')
         self.d = display.Display()
-        dpi.set_xft(self.d, self.dpi, self.cleartype)
+        dpi.set_xft(self.d, self.dpi, self.cleartype, self.cursor_theme)
         self.class_atom = self.d.intern_atom('_WIN4WINE_CLASS')
         # The supervisor sleeps until a top-level window changes, a child
         # exits or a signal comes; signal handlers write to this pipe.
@@ -141,12 +152,6 @@ class Session:
         except (OSError, ValueError):
             return 'ja'
         return marker.get('language') or marker.get('lang') or 'ja'
-
-    @staticmethod
-    def find_cursor_theme(name):
-        directories = [Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'icons',
-                       Path.home() / '.icons', Path('/usr/share/icons')]
-        return any((d / name / 'cursors/left_ptr').is_file() for d in directories)
 
     def font_config(self):
         """Prefer one family for Linux applications' sans-serif text.
@@ -372,26 +377,26 @@ class Session:
             self.welcome.stdin.close()
             self.welcome = None
 
-    def tray(self):
+    def tray(self, *, visible=True):
         # The taskbar found last time is checked first; a full search asks
         # the X server about every top-level window.
         windows = self.d.screen().root.query_tree().children if self.tray_window is None else [self.tray_window]
         for w in windows:
             try:
                 p = w.get_full_property(self.class_atom, X.AnyPropertyType)
-                if p and bytes(p.value).rstrip(b'\0').lower() == b'shell_traywnd' and w.get_attributes().map_state == X.IsViewable:
+                if p and bytes(p.value).rstrip(b'\0').lower() == b'shell_traywnd':
                     self.tray_window = w
+                    if not visible:
+                        return True
+                    if w.get_attributes().map_state != X.IsViewable:
+                        return False
                     geometry = w.get_geometry()
-                    # Along the screen's edge it is docked to: Windows 7's taskbar
-                    # properties (and dragging an unlocked taskbar) dock it left or
-                    # right too, where it is narrow and tall.
-                    return (max(geometry.width, geometry.height) >= 200 and
-                            min(geometry.width, geometry.height) >= 20)
+                    return max(geometry.width, geometry.height) >= 200 and min(geometry.width, geometry.height) >= 20
             except error.XError:
                 pass
         if self.tray_window is not None:
             self.tray_window = None
-            return self.tray()
+            return self.tray(visible=visible)
         return False
 
     def wait(self, processes, timeout=None):
@@ -492,6 +497,10 @@ class Session:
             # win4wine's labwc manages the windows; it ends the session when this exits.
             wm = None
             self.configure_outputs()
+        else:
+            display_layout.apply(self.env, fresh=True)
+            self.display_watcher = display_layout.Watcher(self.env, self.ipc,
+                fit_initial_taskbar=self.shell['name'] == 'win2k')
         self.show_welcome('logon')
         if not self.compositor:
             wm = self.spawn(['python3', str(ROOT / 'bridge-wm/wm.py'), '--ipc', str(self.ipc)] +
@@ -526,6 +535,7 @@ class Session:
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
             proxy = self.spawn([self.wine, str(self.proxy), ipc_win], 'proxy')
             self.keyboard_watch()
+            snip = None
             shell = self.spawn([self.wine, self.shell['command']], 'xp-shell')
             started = time.monotonic()
             ready = False
@@ -534,11 +544,12 @@ class Session:
                     raise RuntimeError('WM exited during session')
                 if im and im.poll() is not None:
                     im = self.restart_input_method(im_restarts)
-                has_tray = self.tray()
+                has_tray = self.tray(visible=not (ready and not self.compositor))
                 if has_tray and not ready:
                     ready = True
                     self.status('xp-shell', attempt=attempt)
                     self.hide_welcome()
+                    snip = self.start_clipboard()
                     if attempt == 1:
                         self.play_sound('SystemStart')
                 if ready and not has_tray:
@@ -556,6 +567,8 @@ class Session:
                 return
             self.halt(shell)
             self.halt(proxy)
+            if snip:
+                self.halt(snip)
             # Release the prior desktop manager too; environment is inherited at its creation.
             self.stop_wine()
             now = time.monotonic()
@@ -567,6 +580,18 @@ class Session:
                 self.fallback(wm)
                 return
             time.sleep(1)
+
+    def start_clipboard(self):
+        capture = self.env.get('WIN4WINE_SNIP_SCRIPT')
+        history = self.env.get('WIN4WINE_CLIP_HISTORY')
+        if not (capture or history):
+            return None
+        if capture and (self.clipserve is None or self.clipserve.poll() is not None):
+            self.clipserve = self.spawn(['python3', str(ROOT / 'session/clipserve.py')], 'clipserve')
+        if history and (self.clipman is None or self.clipman.poll() is not None):
+            if not self.d.get_selection_owner(self.d.intern_atom('CLIPBOARD_MANAGER')):
+                self.clipman = self.spawn(['xfce4-clipman'], 'clipman')
+        return self.spawn([self.wine, str(self.snip)], 'snip')
 
     def restart_input_method(self, restarts):
         """Restart an input method that exited, at most three times in two minutes."""
@@ -587,6 +612,8 @@ class Session:
             return False
         if request not in ('logoff', 'shutdown', 'reboot'):
             return False
+        if self.display_watcher:
+            self.display_watcher.stop_saving()
         self.show_welcome('logoff')
         self.wait_welcome()
         sound = self.play_sound('WindowsLogoff')
@@ -634,6 +661,8 @@ class Session:
             self.wait((wm, fallback, terminal))
 
     def close(self):
+        if self.display_watcher:
+            self.display_watcher.close()
         self.stopping = True
         self.halt(*reversed(self.processes))
         try:
