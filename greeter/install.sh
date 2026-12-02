@@ -74,10 +74,25 @@ if [[ ${1:-} == --win2k ]]; then
         sudo install -Dm644 "$assets/wallpaper/Winnt.bmp" "$resources/wallpaper/Winnt.bmp"
     fi
     sudo install -d -m755 /etc/win4wine
-    if ! sudo test -f /etc/win4wine/win2k-greeter.json; then
-        printf '{"assets": "%s", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' "$resources" "$lang" |
-            sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
-    fi
+    # A reinstall can change the media language or move an old asset directory.
+    # Keep the user's logon settings and replace only the media references.
+    sudo /usr/bin/python3 -I - "$lang" <<'PYCONFIG'
+from pathlib import Path
+import os
+import sys
+
+sys.path.insert(0, '/usr/local/share/win4wine/greeter/code')
+import w2kconfig
+
+path = Path('/etc/win4wine/win2k-greeter.json')
+if path.is_symlink() or path.parent.resolve() != path.parent:
+    raise SystemExit(f'Unexpected symlink at {path} or its parent')
+values = {'assets': '/usr/local/share/win4wine/greeter/.local/win2k', 'lang': sys.argv[1]}
+if not path.exists():
+    values.update(ctrl_alt_del=False, fallback='lightdm-gtk-greeter')
+w2kconfig.update(path, values)
+os.chmod(path, 0o644)
+PYCONFIG
     sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
     printf '[Seat:*]\ngreeter-session=win2k-greeter\nuser-session=%s\n' "${4:-win2k-shell}" | sudo install -Dm644 /dev/stdin "$seat"
     printf 'Installed the Windows 2000 logon screen as %s. Settings: /etc/win4wine/win2k-greeter.json\n' "$seat"
