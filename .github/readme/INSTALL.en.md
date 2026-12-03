@@ -199,6 +199,10 @@ Restart the display manager (or reboot).
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
 | `window_snap` | `false` | `true` lets windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
+| `screen_capture` | `false` | On X11, Win+Shift+S selects a region and copies the image to the clipboard. Requires `maim`. |
+| `clipboard_history` | `false` | On X11, Win+V opens the clipboard history. Requires `xfce4-clipman` and `xfce4-popup-clipman`. An existing clipboard manager keeps its selection. |
+
+On X11, dragging a window to an edge snaps it within that monitor's work area. Dragging to a corner selects a quarter. The session stores the layout, rotation, refresh rate, primary output and enabled outputs in `~/.config/win4wine/display-layout.json` for each combination of connected outputs. At the next login it restores the modes the monitors still offer.
 
 ## Changing the look and the text size
 
