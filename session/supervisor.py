@@ -7,10 +7,12 @@ this as its session command and gives the IPC directory in WIN4WINE_IPC."""
 import argparse
 import ctypes
 from collections import deque
+import fcntl
 import glob
 import json
 import os
 from pathlib import Path
+import pty
 import select
 import shutil
 import signal
@@ -18,12 +20,15 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
 from xml.sax.saxutils import escape
 from Xlib import X, display, error
 
 import dpi
 import display_layout
+import win2k_sound
 from wineenv import SHELLS, cursor_theme, dll_overrides, environment
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +81,10 @@ class Session:
             self.env.update(WIN4WINE_SECURITY_SCRIPT=str(ROOT / 'session/win2k-security.py'),
                             WIN4WINE_LOGON_TIME=str(time.time()),
                             WIN4WINE_TASKBAR_READY='Z:' + str(self.ipc / 'taskbar-ready').replace('/', '\\'))
+        self.win2k_tray = self.env.get('WIN4WINE_TRAY_EXTENSIONS') == '1'
+        self.system_settings = (self.shell['name'] == 'win2k' and
+                                Path('/usr/local/lib/win4wine/win4wine-settings-helper').is_file() and
+                                config.get('system_settings', display_layout.is_login_display(self.env)))
         # Opt-in: snap windows with Win+arrows or by dragging to a screen edge.
         if config.get('window_snap'):
             self.env['WIN4WINE_WINDOW_SNAP'] = '1'
@@ -137,6 +146,11 @@ class Session:
         self.welcome_screen = config.get('welcome_screen', True) and self.shell['welcome']
         self.welcome = None
         self.powering_off = False
+        self.exit_sound_lock = threading.Lock()
+        self.exit_sound_started = False
+        self.host_shutdown_notice = threading.Event()
+        self.power_display = None
+        self.power_frame = None
         self.wine_envs = [(self.wine, self.env)]
         self.logs = []
         self.stopping = False
@@ -157,6 +171,7 @@ class Session:
         self.wakeup = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self.pidfds = {}
         self.tray_window = None
+        self.polkit_bridge = None
         if self.linux_font:
             self.env['FONTCONFIG_FILE'] = str(self.font_config())
         self.status('starting')
@@ -283,6 +298,44 @@ class Session:
                 missing.append(f'fcitx5-frontend-{version}')
         return missing
 
+    def sync_greeter_settings(self):
+        import greeter_sync
+        greeter_sync.sync(self.prefix, self.wine, self.env)
+
+    def start_polkit_agent(self):
+        """Register pkttyagent for this session and bridge its
+        prompts to a dialog.
+
+        pkttyagent must be this process's own child: polkit does
+        not route an authentication request to an agent registered
+        from a cousin process. The
+        supervisor is the process that runs pkexec (greeter_sync),
+        so it hosts the agent and passes the pty's master side to
+        the dialog bridge (session/polkit_agent.py).
+        """
+        master, slave = pty.openpty()
+
+        def claim_tty():
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+        log = (self.state / 'polkit-agent.log').open('ab', buffering=0)
+        agent = subprocess.Popen(
+            ['pkttyagent'], stdin=slave, stdout=slave, stderr=slave,
+            preexec_fn=claim_tty, env=self.env)
+        os.close(slave)
+        self.logs.append(log)
+        self.processes.append(agent)
+        bridge = subprocess.Popen(
+            [sys.executable, str(ROOT / 'session/polkit_agent.py'),
+             str(master)],
+            env=self.env, stdout=log, stderr=subprocess.STDOUT,
+            pass_fds=(master,), start_new_session=True)
+        os.close(master)
+        self.processes.append(bridge)
+        self.polkit_bridge = bridge
+        return agent
+
     def start_input_method(self):
         if not self.input_method or self.xim_server('fcitx'):
             return None  # Not configured, or started by the login already.
@@ -316,7 +369,14 @@ class Session:
     def play_sound(self, event):
         """Play an event from the user's sound scheme alongside the session."""
         win2k_start = self.shell['name'] == 'win2k' and event == 'SystemStart'
-        if not win2k_start and self.shell['marker'] != 'xp-shell.json':
+        if win2k_start:
+            command = win2k_sound.playback_command(self.prefix, event, 'Windows Startup')
+            if command:
+                try:
+                    return self.spawn(command, 'sounds')
+                except OSError as failure:
+                    print(f'Cannot play the Windows 2000 startup sound: {failure}', file=sys.stderr)
+        elif self.shell['marker'] != 'xp-shell.json':
             return None
         player = ROOT / '.local/bridge/playsound.exe'
         if not player.is_file():
@@ -325,6 +385,25 @@ class Session:
         if win2k_start:
             command.append('--current')
         return self.spawn(command, 'sounds')
+
+    def play_win2k_exit(self, *, shutdown=False):
+        with self.exit_sound_lock:
+            if self.exit_sound_started:
+                return
+            self.exit_sound_started = True
+        try:
+            win2k_sound.play_exit(self.prefix, self.state / 'sounds.log', shutdown=shutdown)
+        except OSError as failure:
+            print(f'Cannot play the Windows 2000 exit sound: {failure}', file=sys.stderr)
+
+    def prepare_host_shutdown(self):
+        if self.power_result is not None:
+            self.host_shutdown_notice.set()
+            try:
+                os.write(self.wakeup[1], b'\0')
+            except BlockingIOError:
+                pass  # The pipe already has a notification for the main thread.
+        self.play_win2k_exit(shutdown=True)
 
     def keyboard(self):
         """The session's keyboard layout from XP's input languages (Wine patch
@@ -380,7 +459,7 @@ class Session:
         except (OSError, ValueError, KeyError):
             return ROOT / '.local/assets'
 
-    def show_welcome(self, mode):
+    def show_welcome(self, mode, *, power_dialog=None):
         if not self.welcome_screen:
             return
         self.hide_welcome()
@@ -392,9 +471,13 @@ class Session:
         elif self.welcome_screen == 'greeter/w2k-splash.py':
             extra = ['--config', str(self.prefix / self.shell['marker'])]
         acknowledge = mode == 'logoff' and self.welcome_screen == 'greeter/w2k-splash.py'
+        pass_fds = ()
+        if power_dialog is not None:
+            pass_fds = (power_dialog.fileno(),)
+            extra += ['--power-dialog-fd', str(pass_fds[0])]
         self.welcome = subprocess.Popen([sys.executable, str(ROOT / self.welcome_screen), mode,
                                          '--dpi', str(self.dpi), *extra],
-                                         stdin=subprocess.PIPE,
+                                         stdin=subprocess.PIPE, pass_fds=pass_fds,
                                         stdout=subprocess.PIPE if acknowledge else log, stderr=log,
                                         start_new_session=True)
 
@@ -590,16 +673,18 @@ class Session:
 
     def run(self):
         win2k = self.shell['name'] == 'win2k'
+        if win2k:
+            threading.Thread(target=win2k_sound.watch_host_shutdown, args=(self.prepare_host_shutdown,),
+                             daemon=True).start()
         if self.compositor:
             # win4wine's labwc manages the windows; it ends the session when this exits.
             wm = None
             self.configure_outputs()
         else:
             display_layout.apply(self.env, fresh=True)
-            self.display_watcher = display_layout.Watcher(self.env, self.ipc,
-                fit_initial_taskbar=self.shell['name'] == 'win2k')
         self.show_welcome('logon')
         if not self.compositor:
+            self.display_watcher = display_layout.Watcher(self.env, self.ipc, fit_initial_taskbar=win2k)
             wm = self.spawn(['python3', str(ROOT / 'bridge-wm/wm.py'), '--ipc', str(self.ipc)] +
                             ([] if self.composite else ['--no-composite']), 'wm')
             if not win2k:
@@ -612,6 +697,12 @@ class Session:
         # Linux tray icons (StatusNotifierItem) reach the XP notification
         # area through the proxy; the input method shows its mode there.
         self.spawn(['python3', str(ROOT / 'bridge-wm/tray.py'), '--ipc', str(self.ipc)], 'tray')
+        if self.system_settings and shutil.which('pkttyagent'):
+            # No desktop environment provides a polkit agent in
+            # this session; without one the settings helper can
+            # never be authorized. Register ours at startup
+            # so it is ready when the greeter sync asks.
+            self.start_polkit_agent()
         im = self.start_input_method()
         im_restarts = deque()
         # Install only the shell family in this dedicated prefix. Runtime overrides select them.
@@ -642,11 +733,16 @@ class Session:
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
             proxy = self.spawn([self.wine, str(self.proxy), ipc_win], 'proxy')
             self.keyboard_watch()
-            snip = None
+            snip = tray_helper = None
             shell = self.spawn([self.wine, self.shell['command']], 'xp-shell')
             started = time.monotonic()
             ready = False
             while not self.stopping:
+                if self.host_shutdown_notice.is_set():
+                    self.host_shutdown_notice.clear()
+                    with os.fdopen(os.memfd_create('win4wine-shutdown-dialog'), 'r+b') as dialog:
+                        self.show_welcome('logoff', power_dialog=dialog)
+                        self.tell_welcome('shutdown')
                 if wm and wm.poll() is not None:
                     raise RuntimeError('WM exited during session')
                 if im and im.poll() is not None:
@@ -666,8 +762,26 @@ class Session:
                     else:
                         self.hide_welcome()
                     snip = self.start_clipboard()
+                    if self.win2k_tray:
+                        helper = Path(self.env['WINEPREFIX']) / 'drive_c/win2k/xptray.exe'
+                        if helper.is_file():
+                            tray_helper = self.spawn([self.wine, str(helper)], 'win2k-tray')
                     if attempt == 1:
                         self.play_sound('SystemStart')
+                        if self.system_settings:
+                            # The logon screen's settings live in
+                            # this prefix (the genuine applets write
+                            # them); mirror them to the greeter
+                            # through the settings helper. This runs
+                            # once the desktop is up: the helper's
+                            # authorization prompt must not
+                            # open under the logon splash, where the
+                            # user cannot see it. In a thread so the
+                            # session stays supervised while the
+                            # prompt waits. Never fatal.
+                            threading.Thread(
+                                target=self.sync_greeter_settings,
+                                daemon=True).start()
                 if self.power_result is not None and self.finish_power_request():
                     return
                 if self.power_server is not None and self.power_server.poll() is not None:
@@ -690,7 +804,15 @@ class Session:
                 # The X11 Win2k handoff wakes on the paint notification, map
                 # events, or the existing recovery deadline.
                 timeout = max(0, started + self.readiness_timeout - time.monotonic()) if self.painted_atom else 1
-                self.wait((wm, im, proxy, shell), None if ready else timeout, power=True)
+                self.wait((wm, im, proxy, shell,
+                           getattr(self, 'polkit_bridge', None)),
+                          None if ready else timeout, power=True)
+                if getattr(self, 'polkit_bridge', None) is not None \
+                        and self.polkit_bridge.poll() is not None:
+                    # pkttyagent serves one conversation and then
+                    # exits; keep a fresh agent registered for
+                    # the next settings change.
+                    self.start_polkit_agent()
             if self.stopping:
                 break
             if self.end_requested(shell):
@@ -699,6 +821,8 @@ class Session:
             self.halt(proxy)
             if snip:
                 self.halt(snip)
+            if tray_helper:
+                self.halt(tray_helper)
             # Release the prior desktop manager too; environment is inherited at its creation.
             self.stop_wine()
             now = time.monotonic()
@@ -805,10 +929,11 @@ class Session:
         command = self.power_commands.get(request)
         if command and self.power_result is not None:
             return False  # Win2k X11 needs Wine's completion, including application vetoes.
-        if self.display_watcher:
+        if self.display_watcher is not None:
             self.display_watcher.stop_saving()
         self.show_welcome('logoff')
         if win2k:
+            self.play_win2k_exit(shutdown=bool(command))
             self.wait_win2k_status('logoff')
         else:
             self.wait_welcome()
@@ -843,10 +968,23 @@ class Session:
         return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
 
     def end_win2k_power(self, request, command):
-        try:
-            self.stop_wine()
-        except subprocess.TimeoutExpired as failure:
-            print(f'Wine did not exit before {request}: {failure}', file=sys.stderr)
+        self.play_win2k_exit(shutdown=True)
+        if self.display_watcher is not None:
+            self.display_watcher.stop_saving()
+        with os.fdopen(os.memfd_create('win4wine-shutdown-dialog'), 'r+b') as dialog:
+            self.show_welcome('logoff', power_dialog=dialog)
+            self.wait_win2k_status('logoff')
+            self.tell_welcome('saving')
+            # Applications have finished. Stop the Wine session to flush its
+            # registry before asking logind to power off the machine.
+            try:
+                self.stop_wine()
+            except subprocess.TimeoutExpired as failure:
+                print(f'Wine did not exit before {request}: {failure}', file=sys.stderr)
+            self.tell_welcome('shutdown')
+            if not self.wait_win2k_status('shutdown'):
+                dialog.seek(0)
+                self.blank_for_poweroff(dialog)
         self.status('ending', request=request)
         try:
             power = self.start_power_command(command)
@@ -864,8 +1002,49 @@ class Session:
                         self.wait(())
                 self.stopping = True
                 return True
+        if self.power_display is not None:
+            self.power_display.close()
+            self.power_display = None
+            self.power_frame = None
+        self.hide_welcome()
+        with self.exit_sound_lock:
+            self.exit_sound_started = False
         self.request.unlink(missing_ok=True)
+        if self.display_watcher is not None:
+            self.display_watcher.close()
+        self.display_watcher = display_layout.Watcher(self.env, self.ipc, fit_initial_taskbar=True)
         return False
+
+    def blank_for_poweroff(self, dialog):
+        # A separate connection owns the Composite overlay and its cover.
+        # Closing it releases the overlay on failure without disturbing X11.
+        self.power_display = display.Display(self.d.get_display_name())
+        screen = self.power_display.screen()
+        root = screen.root
+        geometry = root.get_geometry()
+        background = {'background_pixel': screen.black_pixel}
+        try:
+            from greeter import xdraw
+            self.power_frame = xdraw.power_frame(self.power_display, dialog, geometry.width, geometry.height)
+        except ImportError as failure:
+            print(f'Cannot draw shutdown dialog: {failure}', file=sys.stderr)
+        if self.power_frame is not None:
+            background = {'background_pixmap': self.power_frame}
+        root.change_attributes(**background)
+        root.clear_area()
+        overlay = None
+        if self.power_display.has_extension('Composite'):
+            version = self.power_display.composite_query_version()
+            if (version.major_version, version.minor_version) >= (0, 3):
+                overlay = root.composite_get_overlay_window().overlay_window
+        cover = (overlay or root).create_window(0, 0, geometry.width, geometry.height, 0, screen.root_depth,
+                                               override_redirect=True, **background)
+        cover.map()
+        if self.power_display.has_extension('XFIXES'):
+            version = self.power_display.xfixes_query_version()
+            if version.major_version >= 4:
+                cover.xfixes_hide_cursor()
+        self.power_display.sync()
 
     def fallback(self, wm):
         self.hide_welcome()
@@ -903,10 +1082,10 @@ class Session:
             self.wait((wm, fallback, terminal))
 
     def close(self):
-        if self.display_watcher:
-            self.display_watcher.close()
         self.stopping = True
         try:
+            if self.display_watcher is not None:
+                self.display_watcher.close()
             # A Wine server can share a process group with its first client.
             # Let it flush Explorer's registry before terminating that group.
             if self.shell['name'] == 'win2k':
@@ -925,6 +1104,20 @@ class Session:
         finally:
             # The log-off screen leaves its last image as the root window's background.
             self.hide_welcome()
+            if self.power_display is not None:
+                try:
+                    # The old splash leaves its last frame as the X root
+                    # background on exit. Preserve the power-off frame.
+                    screen = self.power_display.screen()
+                    if self.power_frame is None:
+                        screen.root.change_attributes(background_pixel=screen.black_pixel)
+                    else:
+                        screen.root.change_attributes(background_pixmap=self.power_frame)
+                    screen.root.clear_area()
+                    self.power_display.sync()
+                    self.power_display.close()
+                except (error.ConnectionClosedError, OSError):
+                    pass  # LightDM already closed X.
             if self.power_events is not None:
                 os.close(self.power_events)
             for f in self.logs:
@@ -942,6 +1135,9 @@ if __name__ == '__main__':
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
     session = Session(json.loads(args.config.read_text()))
+    if session.shell['name'] == 'win2k':
+        session.env.update(WIN4WINE_SESSION_CONFIG=str(args.config.resolve()),
+                           WIN4WINE_SETTINGS_SCRIPT=str(ROOT / 'session/win4wine-settings.py'))
     signal.set_wakeup_fd(session.wakeup[1])
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: setattr(session, 'stopping', True))

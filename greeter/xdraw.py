@@ -49,6 +49,25 @@ def pixmap(d, surface):
     return result
 
 
+def power_frame(d, dialog_file, width, height):
+    """Draw the shutdown dialog over black on each active output."""
+    import cairo
+
+    try:
+        dialog = cairo.ImageSurface.create_from_png(dialog_file)
+    except (OSError, cairo.Error):
+        return None
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+    cr = cairo.Context(surface)
+    for x, y, w, h in reversed(monitor_rectangles(d, width, height)):
+        left = x + (w - dialog.get_width()) // 2
+        top = y + max(0, (h - dialog.get_height()) // 3)
+        cr.set_source_surface(dialog, left, top)
+        cr.rectangle(x, y, w, h)
+        cr.fill()
+    return pixmap(d, surface)
+
+
 def set_root_background(d, surface):
     """Leave SURFACE as the root window's background after this client exits.
 
