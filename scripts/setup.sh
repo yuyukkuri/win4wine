@@ -11,6 +11,7 @@
 #
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
 #
+#   --xp-tray-media PATH  optional XP media for additional Win2k tray resources
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
 #                  --shell win7, the user's Windows 7 SP1 x64 ISO
 #   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
@@ -70,6 +71,7 @@ greeter=no
 jobs=$(nproc)
 theme=luna
 theme_given=no
+xp_tray_media=
 dpi=
 smoothing=
 wayland=no
@@ -80,6 +82,7 @@ while (($#)); do
         --media) media=${2:?--media needs a path}; shift 2 ;;
         --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
+        --xp-tray-media) xp_tray_media=${2:?--xp-tray-media needs XP media}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
@@ -138,6 +141,10 @@ fi
 [[ -z $smoothing || $smoothing == standard || $smoothing == cleartype ]] ||
     { printf -- '--font-smoothing is standard or cleartype\n' >&2; exit 2; }
 [[ -z $media ]] || media=$(realpath -e -- "$media")
+if [[ -n $xp_tray_media ]]; then
+    [[ $shell == win2k ]] || { echo '--xp-tray-media requires --shell win2k' >&2; exit 2; }
+    xp_tray_media=$(realpath -e -- "$xp_tray_media")
+fi
 [[ $EUID -ne 0 ]] || { printf 'Run this as the user who will log in, not as root\n' >&2; exit 2; }
 [[ $root != *[[:space:]]* ]] || { printf 'The checkout path must not contain spaces: %s\n' "$root" >&2; exit 2; }
 # Debian 13 is the tested system; Arch Linux and its derivatives (CachyOS,
@@ -201,7 +208,7 @@ arch_packages() {
         )
     fi
     if [[ $shell == win2k ]]; then
-        packages+=(python-cairo gtk3)
+        packages+=(python-cairo gtk3 libpulse)
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
         packages+=(noto-fonts-cjk)
@@ -256,7 +263,7 @@ else
         )
     fi
     if [[ $shell == win2k ]]; then
-        packages+=(python3-gi-cairo gir1.2-gtk-3.0)
+        packages+=(python3-gi-cairo gir1.2-gtk-3.0 pulseaudio-utils)
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
         # Japanese text where ReactOS's DroidSansFallback is not linked in (the folder
@@ -514,6 +521,16 @@ elif [[ $shell == win2k ]]; then
             --home "$HOME" --wine "$wine" --lang "$lang" > "$local/prefix-win2k.log" 2>&1 ||
             { tail -20 "$local/prefix-win2k.log" >&2; printf 'Prefix creation failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
+    fi
+    tray_assets=$local/assets/tray
+    if [[ -n $xp_tray_media ]]; then
+        mkdir -p "$local/tmp"
+        TMPDIR=$local/tmp python3 "$root/extract/extract.py" "$xp_tray_media" "$local/win2k-xp-tray" --only tray
+        tray_assets=$local/win2k-xp-tray/tray
+    fi
+    if [[ -s $tray_assets/xpsp2res.dll && -s $tray_assets/netshell.dll ]]; then
+        install -Dm644 "$tray_assets/xpsp2res.dll" "$prefix/drive_c/xp/tray/xpsp2res.dll"
+        install -Dm644 "$tray_assets/netshell.dll" "$prefix/drive_c/xp/tray/netshell.dll"
     fi
     if [[ -n $dpi ]]; then
         WINEPREFIX=$prefix WINE=$wine python3 "$root/prefix/display.py" --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||

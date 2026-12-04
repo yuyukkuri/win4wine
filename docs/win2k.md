@@ -15,3 +15,7 @@ scripts/setup.sh --shell win2k --media localres/ja_win2000_pro_sp4.iso
 Win2k では `--wine-install` にこのチェックアウトの `win2k` プロファイルのビルドを指定できます。セットアップは記録されたパッチのダイジェストを確認します。共通ビルドとの取り違えをここで検出すると、Win2k 専用 API が足りない状態で prefix を作らずに済みます。
 
 セッションの起動状況は `~/.local/state/win4wine/status.json`、セットアップ時のログは `.local/prefix-win2k.log` にあります。
+
+通知領域の Wi-Fi・Bluetooth、音量ミキサーと出力先の変更、タスクバーの固定は Win4Wine の拡張です。Win2k のセッション設定 `win2k-session.json` で `"win2k_tray": false` にすると、次回ログオンからこれらを無効にできます。「ネットワークとダイヤルアップ接続」はその場合もコンパネから開けます。XP の追加素材を使う場合はセットアップ時に `--xp-tray-media <XP の ISO>` を指定します。Win2k メディアだけでも利用できます。
+
+Wi-Fi の一覧から無線の有効・無効を変更できます。音量アイコンはシングルクリックで全体音量、ダブルクリックでミキサーを開きます。出力先を変えると、同じカードのスピーカー・ヘッドホンの切り替えや、再生中のアプリの移動も行います。Bluetooth の右クリックメニューではアダプターごとの電源とペアリング済み機器の接続・切断を操作できます。新しい機器のペアリングは「Bluetooth の設定」から Blueman、KDE または GNOME の設定アプリで行います。Bluetooth の基本操作には BlueZ、Wi-Fi には NetworkManager、ミキサーには PulseAudio または PipeWire の PulseAudio 互換サービスが必要です。
