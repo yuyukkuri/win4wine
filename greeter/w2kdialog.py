@@ -1257,6 +1257,10 @@ STATUS_FRAME_MS = 30
 STATUS_STEP = 5
 
 
+def shutdown_text(assets):
+    return assets.winlogon_string(IDS_SHUTTING_DOWN) or 'Shutting down…'
+
+
 def status_surface(screen, text):
     """Render the msgina status dialog with its banner and status line."""
     assets = screen.assets
@@ -1311,8 +1315,8 @@ class StatusScreen:
         self.rect = self.rects[0]
         self.started = time.monotonic_ns()
 
-    def phase(self):
-        clock = time.monotonic_ns() - self.started
+    def phase(self, *, handoff=False):
+        clock = time.clock_gettime_ns(time.CLOCK_BOOTTIME) if handoff else time.monotonic_ns() - self.started
         return (clock // (STATUS_FRAME_MS * 1_000_000)) * STATUS_STEP % self.rect[2]
 
     def draw_wave(self, cr, x, y, phase):

@@ -1134,6 +1134,9 @@ class Prefix:
     def place_files(self):
         bridge = ROOT / '.local/bridge'
         win2k = self.path / 'drive_c/win2k'
+        settings = bridge / 'win4wine.cpl'
+        if settings.is_file():
+            self.place(settings, self.system / 'win4wine.cpl')
         for name in ('win2k-system.exe', 'xptray.exe'):
             if (bridge / name).is_file():
                 self.place(bridge / name, win2k / name)

@@ -29,15 +29,24 @@ compile "$root/.local/bridge/user-profile.exe" -municode "$root/prefix/user-prof
 # Linux applications in the XP Start menu (session/linux_apps.py).
 compile "$root/.local/bridge/linux-launch.exe" "$root/session/linux-launch.c" -mwindows -luser32
 compile "$root/.local/bridge/linux-links.exe" "$root/session/linux-links.c" -lole32 -lshell32 -luuid
-# XP's logon and log off sounds (session/supervisor.py).
+# Session logon and logoff sounds (session/supervisor.py).
 compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindows -lwinmm -lshell32 -ladvapi32
 # The session's keyboard layout follows XP's input languages (session/keyboard.py).
 compile "$root/.local/bridge/keyboard-watch.exe" "$root/session/keyboard-watch.c" -mwindows -lshell32 -ladvapi32
+compile "$root/.local/bridge/snip.exe" "$root/session/snip.c" -mwindows -lshell32 -luser32
 compile "$root/.local/bridge/win2k-system.exe" "$root/prefix/win2k-system.c" -mwindows -luser32
+# The extra Control Panel applet uses the Wine logo from the chosen Win2k build.
+if [[ -n ${1:-} ]]; then
+    runtime=$(cd -- "$(dirname -- "$1")/.." && pwd)
+    python3 "$root/session/control-icons.py" "$root/.local/bridge" "$runtime/lib/wine/i386-windows/winecfg.exe"
+    i686-w64-mingw32-windres -I "$root/session" -I "$root/.local/bridge" "$root/session/win4wine-cpl.rc" -O coff -o "$root/.local/bridge/win4wine-cpl.res"
+    compile "$root/.local/bridge/win4wine.cpl" "$root/session/win4wine-cpl.c" "$root/session/win4wine-properties.c" \
+        "$root/.local/bridge/win4wine-cpl.res" -shared -Wl,--kill-at -luser32 -lcomctl32 -ladvapi32 -lshell32
+    rm -f "$root/.local/bridge/win4wine-cpl.res"
+fi
 compile "$root/.local/bridge/session-end.exe" "$root/session/session-end.c" -mwindows -luser32
 compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
 compile "$root/.local/bridge/win2k-control.cpl" "$root/prefix/win2k-control.c" -shared -Wl,--kill-at -lshell32 -luser32
-compile "$root/.local/bridge/snip.exe" "$root/session/snip.c" -mwindows -lshell32 -luser32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.

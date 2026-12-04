@@ -11,6 +11,10 @@
 #
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
 #
+#   --system-settings      install the privileged Win2k settings helper and autologin reconciler
+#   --shutdown-audio       retain the selected sound device during Win2k shutdown
+#   --plymouth             install the Win2k boot artwork from --media (Fedora with dracut)
+#   --blackwingcat-core PATH  use boot artwork from the supplied extended core instead
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
 #                  --shell win7, the user's Windows 7 SP1 x64 ISO
 #   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
@@ -64,6 +68,10 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
 media=
+extended_core=
+system_settings=no
+shutdown_audio=no
+plymouth=no
 shell=xp
 lang=
 greeter=no
@@ -77,6 +85,10 @@ prebuilt=
 shadowfb=yes
 while (($#)); do
     case $1 in
+        --system-settings) system_settings=yes; shift ;;
+        --shutdown-audio) shutdown_audio=yes; shift ;;
+        --plymouth) plymouth=yes; shift ;;
+        --blackwingcat-core) extended_core=${2:?--blackwingcat-core needs a path}; plymouth=yes; shift 2 ;;
         --media) media=${2:?--media needs a path}; shift 2 ;;
         --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
@@ -138,6 +150,15 @@ fi
 [[ -z $smoothing || $smoothing == standard || $smoothing == cleartype ]] ||
     { printf -- '--font-smoothing is standard or cleartype\n' >&2; exit 2; }
 [[ -z $media ]] || media=$(realpath -e -- "$media")
+if [[ $shell != win2k && ( $plymouth == yes || $shutdown_audio == yes || $system_settings == yes ) ]]; then
+    printf 'These optional components require --shell win2k.\n' >&2
+    exit 2
+fi
+[[ -z $extended_core ]] || extended_core=$(realpath -e -- "$extended_core")
+if [[ $plymouth == yes && -z $extended_core && ! -f $media ]]; then
+    echo 'Supply the Windows 2000 ISO with --media, or an extended core with --blackwingcat-core.' >&2
+    exit 2
+fi
 [[ $EUID -ne 0 ]] || { printf 'Run this as the user who will log in, not as root\n' >&2; exit 2; }
 [[ $root != *[[:space:]]* ]] || { printf 'The checkout path must not contain spaces: %s\n' "$root" >&2; exit 2; }
 # Debian 13 is the tested system; Arch Linux and its derivatives (CachyOS,
@@ -201,7 +222,8 @@ arch_packages() {
         )
     fi
     if [[ $shell == win2k ]]; then
-        packages+=(python-cairo gtk3)
+        packages+=(python-cairo gtk3 python-pillow libpulse)
+        [[ $shutdown_audio != yes ]] || packages+=(acl)
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
         packages+=(noto-fonts-cjk)
@@ -256,7 +278,8 @@ else
         )
     fi
     if [[ $shell == win2k ]]; then
-        packages+=(python3-gi-cairo gir1.2-gtk-3.0)
+        packages+=(python3-gi-cairo gir1.2-gtk-3.0 python3-pil pulseaudio-utils)
+        [[ $shutdown_audio != yes ]] || packages+=(acl)
     fi
     if [[ $shell == reactos && $lang == ja ]]; then
         # Japanese text where ReactOS's DroidSansFallback is not linked in (the folder
@@ -350,7 +373,11 @@ else
 fi
 
 step 'Bridge'
-"$root/bridge-wm/build.sh"
+if [[ $shell == win2k ]]; then
+    "$root/bridge-wm/build.sh" "$wine"
+else
+    "$root/bridge-wm/build.sh"
+fi
 printf 'Built .local/bridge\n'
 
 labwc=$local/labwc-install/bin/labwc
@@ -725,7 +752,18 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+if [[ $system_settings == yes ]]; then "$root/greeter/install-settings.sh"; fi
+if [[ $shutdown_audio == yes ]]; then "$root/session/install-shutdown-audio.sh"; fi
+if [[ $plymouth == yes ]]; then
+    if [[ -n $extended_core ]]; then
+        "$root/boot/install.sh" --style blackwingcat --media "$extended_core"
+    else
+        "$root/boot/install.sh" --media "$media"
+    fi
+fi
+
 step 'Done'
+
 if [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
 elif [[ $shell == reactos ]]; then

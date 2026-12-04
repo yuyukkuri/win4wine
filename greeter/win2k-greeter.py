@@ -72,6 +72,8 @@ class Greeter:
         self.waiting = False        # a password was given and LightDM checks it
         self.flow = w2kdialog.PromptFlow()   # the conversation's prompts (H56)
         self.auth_cancelled = False          # the user cancelled a prompt
+        self.layout_uid = None
+        self.layout_outputs = None
         self.width, self.height, self.rectangles = self.output_geometry()
         self.input_rectangle = self.rectangles[0]
         self.pressed_rectangle = None
@@ -121,7 +123,8 @@ class Greeter:
         finally:
             connection.close()
 
-    def outputs_changed(self, _screen):
+    def outputs_changed(self, _screen, *, fresh=False):
+        self.apply_monitor_layout(fresh=fresh)
         self.width, self.height, self.rectangles = self.output_geometry()
         self.input_rectangle = self.rectangles[0]
         self.pressed_rectangle = None
@@ -155,6 +158,19 @@ class Greeter:
         self.outputs_changed(self.window.get_screen())
         return True
 
+    def apply_monitor_layout(self, *, fresh=False):
+        import display_layout
+        outputs = set(display_layout.read(os.environ, fresh=fresh))
+        if outputs == self.layout_outputs:
+            return
+        self.layout_outputs = outputs
+        if self.layout_uid is not None:
+            saved = display_layout.load(display_layout.login_layout(self.layout_uid), 'layouts', list)
+            if any(isinstance(layout, dict) and layout.keys() == outputs for layout in saved):
+                display_layout.apply(os.environ, legacy=False, login_uid=self.layout_uid)
+                return
+        display_layout.separate_default_clone(os.environ)
+
     def pointer_rectangle(self, event):
         return next((rect for rect in self.rectangles
                      if rect[0] <= event.x < rect[0] + rect[2]
@@ -170,7 +186,14 @@ class Greeter:
                 raise RuntimeError('LightDM connection failed')
             users = LightDM.UserList.get_instance().get_users()
             hint = greeter.get_select_user_hint() or (users[0].get_name() if users else '')
-            self.outputs_changed(self.window.get_screen())
+            if hint:
+                import pwd
+                try:
+                    self.layout_uid = pwd.getpwnam(hint).pw_uid
+                except KeyError:
+                    pass
+                self.layout_outputs = None
+            self.outputs_changed(self.window.get_screen(), fresh=True)
             d = self.d
             self.screen = d.Screen(self.screen.assets, hint, LightDM.get_hostname() or '')
             self.sessions = {item.get_key(): item.get_name() for item in LightDM.get_sessions()}

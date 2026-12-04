@@ -6,7 +6,7 @@ msgina's status dialog (2450, "お待ちください...") sits on the
 winlogon desktop's colour, its one line taken from winlogon.exe's own
 status strings: 'logon' shows 個人設定を適用しています... while the shell
 starts; 'logoff' changes its line for each word read from stdin ('logoff',
-'saving'). It exits with status 2 when Windows 2000's files
+'saving', 'shutdown'). It exits with status 2 when Windows 2000's files
 are not set up (greeter/install.sh), so the session goes on without it.
 The window stays above the windows mapped after it.
 """
@@ -68,6 +68,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('logon', 'logoff'))
     parser.add_argument('--dpi', type=int, default=96, help="the shell's LogPixels (the dialogs are drawn at 96)")
+    parser.add_argument('--power-dialog-fd', type=int)
     parser.add_argument('--config', type=Path, help='read the assets and language from the prefix')
     args = parser.parse_args()
     commands = sys.stdin.buffer
@@ -87,6 +88,12 @@ def main():
         print(f'w2k-splash: {e}', file=sys.stderr)
         return 2
     screen = w2kdialog.Screen(assets)
+    if args.power_dialog_fd is not None:
+        try:
+            with os.fdopen(args.power_dialog_fd, 'wb') as output:
+                w2kdialog.status_surface(screen, w2kdialog.shutdown_text(assets)).write_to_png(output)
+        except (OSError, w2kdialog.cairo.Error) as failure:
+            print(f'w2k-splash: {failure}', file=sys.stderr)
     d = display.Display()
     root = d.screen().root
     width, height = root.get_geometry().width, root.get_geometry().height
@@ -97,15 +104,18 @@ def main():
                                      width, height, rectangles)
     image = xdraw.pixmap(d, surface.base)
     overlay = False
-    if args.mode == 'logon' and d.has_extension('Composite') and not os.environ.get('WAYLAND_DISPLAY'):
+    power = args.power_dialog_fd is not None
+    if (args.mode == 'logon' or power) and d.has_extension('Composite') and not os.environ.get('WAYLAND_DISPLAY'):
         version = d.composite_query_version()
         selection = d.intern_atom(f'_NET_WM_CM_S{d.get_default_screen()}')
         overlay = (version.major_version, version.minor_version) >= (0, 3) and not d.get_selection_owner(selection)
     if args.mode == 'logon' and select.select([commands], [], [], 0)[0]:
         return 0
     if overlay:
-        # Redirect the desktop and taskbar before Explorer paints them.
-        root.composite_redirect_subwindows(composite.RedirectAutomatic)
+        # The overlay stays above normal X windows during either transition.
+        if args.mode == 'logon':
+            # Redirect the desktop and taskbar before Explorer paints them.
+            root.composite_redirect_subwindows(composite.RedirectAutomatic)
         parent = root.composite_get_overlay_window().overlay_window
     else:
         parent = root
@@ -118,15 +128,28 @@ def main():
     image.free()
     d.flush()
 
-    def show(word):
-        nonlocal surface, phase
-        surface = w2kdialog.StatusScreen(screen, assets.winlogon_string(STATUS[word]), width, height, rectangles)
-        phase = 0
+    def show(word, *, synchronized=False):
+        nonlocal surface, phase, handoff_wave
+        text = w2kdialog.shutdown_text(assets) if word == 'shutdown' else assets.winlogon_string(STATUS[word])
+        surface = w2kdialog.StatusScreen(screen, text, width, height, rectangles)
+        handoff_wave = word == 'shutdown' and power
+        phase = surface.phase(handoff=handoff_wave)
+        if phase:
+            cr = w2kdialog.cairo.Context(surface.base)
+            for x, y, _, _ in reversed(surface.rects):
+                surface.draw_wave(cr, x, y, phase)
         image = xdraw.pixmap(d, surface.base)
         window.change_attributes(background_pixmap=image)
         window.clear_area()
-        image.free()
-        d.flush()
+        if word == 'shutdown' and power and d.has_extension('XFIXES'):
+            version = d.xfixes_query_version()
+            if version.major_version >= 4:
+                window.xfixes_hide_cursor()
+        try:
+            return present(d, window, image) if synchronized else None
+        finally:
+            image.free()
+            d.flush()
 
     def acknowledge(word):
         if args.mode == 'logoff':
@@ -179,12 +202,14 @@ def main():
             frame.free()
 
     phase = 0
+    handoff_wave = False
     signal.signal(signal.SIGTERM, finish)
     acknowledge(args.mode)
     presenting = None
+    shutting_down = None
     while True:
         fds = [d.fileno()] + ([commands] if commands is not None else [])
-        timeout = None if presenting else w2kdialog.STATUS_FRAME_MS / 1000
+        timeout = None if presenting or shutting_down else w2kdialog.STATUS_FRAME_MS / 1000
         ready, _, _ = select.select(fds, [], [], 0 if d.pending_events() else timeout)
         if commands in ready:
             data = os.read(commands.fileno(), 256)
@@ -203,13 +228,20 @@ def main():
                         presenting = None
                     if presenting is None:
                         return 0
-                elif word in STATUS:
-                    show(word)
+                elif word == 'shutdown' or word in STATUS:
+                    wait_for_frame = (word == 'shutdown' and args.mode == 'logoff'
+                                      and not os.environ.get('WAYLAND_DISPLAY'))
+                    shutting_down = show(word, synchronized=wait_for_frame)
+                    if word == 'shutdown' and shutting_down is None:
+                        acknowledge(word)
         while d.pending_events():
             event = d.next_event()
             if presenting and presenting(event):
                 print('w2k-splash: desktop presented', file=sys.stderr)
                 return 0
+            if shutting_down and shutting_down(event):
+                shutting_down = None
+                acknowledge('shutdown')
             # Stay above what the session maps or raises meanwhile.
             mapped = event.type == X.MapNotify and event.window.id != window.id
             raised = event.type == X.ConfigureNotify and event.window.id != window.id and \
@@ -217,8 +249,8 @@ def main():
             if not overlay and (mapped or raised):
                 window.configure(stack_mode=X.Above)
                 d.flush()
-        if presenting is None:
-            current_phase = surface.phase()
+        if presenting is None and shutting_down is None:
+            current_phase = surface.phase(handoff=handoff_wave)
             if current_phase == phase:
                 continue
             phase = current_phase
