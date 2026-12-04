@@ -91,6 +91,7 @@ typedef struct
 } TRAYICON;
 
 static HWND window, popup;
+static BOOL standalone;
 static HWND connections_window, connections_list, connections_hint, connections_connect;
 static HWND wireless_window, wireless_list, wireless_hint, wireless_connect_button;
 static HFONT wireless_title_font;
@@ -1688,6 +1689,7 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
         connection_images = NULL;
         connections_window = connections_list = connections_hint = connections_connect = NULL;
         connection_count = 0;
+        if (standalone && !wireless_window) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -2372,6 +2374,7 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         wireless_window = wireless_list = wireless_hint = wireless_connect_button = NULL;
         wireless_count = 0;
         wireless_connect_started = 0;
+        if (standalone && !connections_window) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -2477,14 +2480,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     if (message == WM_OPEN_WIRELESS)
     {
         show_wireless_networks();
+        if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
         return 0;
     }
     if (message == WM_OPEN_CONNECTIONS)
     {
         show_network_connections();
+        if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
         return 0;
     }
-    if (message == taskbar_created && taskbar_created)
+    if (!standalone && message == taskbar_created && taskbar_created)
     {
         add_all();
         return 0;
@@ -2552,6 +2557,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     BOOL open_wireless = command_line && wcsstr(command_line, L"wireless") != NULL;
     (void)previous; (void)show;
 
+    WCHAR shell[16];
+    standalone = GetEnvironmentVariableW(L"WIN4WINE_SHELL", shell, ARRAYSIZE(shell)) == 5 &&
+                 !lstrcmpiW(shell, L"win2k");
+    if (standalone && !open_connections && !open_wireless) return 0;
     CreateMutexW(NULL, TRUE, L"XPTrayHelperRunning");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
     {
@@ -2578,7 +2587,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     if (!window) return 1;
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
-    SetTimer(window, TIMER_FIND, 500, NULL);
+    if (!standalone) SetTimer(window, TIMER_FIND, 500, NULL);
     while (GetMessageW(&message, NULL, 0, 0))
     {
         if (net_sheet && PropSheet_IsDialogMessage(net_sheet, &message))

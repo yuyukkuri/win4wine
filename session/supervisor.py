@@ -799,10 +799,8 @@ class Session:
         self.tell_welcome('saving')
         self.stopping = True
         if command:
-            self.tell_welcome('shutdown')
-            if win2k:
-                self.wait_win2k_status('shutdown')
-            else:
+            if not win2k:
+                self.tell_welcome('shutdown')
                 time.sleep(0.5)  # for the screen to show the line
             self.powering_off = True
             self.start_power_command(command)
