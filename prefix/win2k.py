@@ -1137,7 +1137,7 @@ class Prefix:
         settings = bridge / 'win4wine.cpl'
         if settings.is_file():
             self.place(settings, self.system / 'win4wine.cpl')
-        for name in ('win2k-system.exe', 'xptray.exe'):
+        for name in ('win2k-system.exe', 'xptray.exe', 'win4wine-taskbar-lock.dll'):
             if (bridge / name).is_file():
                 self.place(bridge / name, win2k / name)
         if (bridge / 'win2k-control.cpl').is_file():

@@ -18,6 +18,10 @@ Win2k では `--wine-install` にこのチェックアウトの `win2k` プロ�
 
 ## Win4Wine の追加機能
 
+通知領域の Wi-Fi・Bluetooth、音量ミキサーと出力先の変更、タスクバーの固定は Win4Wine の拡張です。Win2k のセッション設定 `win2k-session.json` で `"win2k_tray": false` にすると、次回ログオンからこれらを無効にできます。「ネットワークとダイヤルアップ接続」はその場合もコンパネから開けます。XP の追加素材を使う場合はセットアップ時に `--xp-tray-media <XP の ISO>` を指定します。Win2k メディアだけでも利用できます。
+
+Wi-Fi の一覧から無線の有効・無効を変更できます。音量アイコンはシングルクリックで全体音量、ダブルクリックでミキサーを開きます。出力先を変えると、同じカードのスピーカー・ヘッドホンの切り替えや、再生中のアプリの移動も行います。Bluetooth の右クリックメニューではアダプターごとの電源とペアリング済み機器の接続・切断を操作できます。新しい機器のペアリングは「Bluetooth の設定」から Blueman、KDE または GNOME の設定アプリで行います。Bluetooth の基本操作には BlueZ、Wi-Fi には NetworkManager、ミキサーには PulseAudio または PipeWire の PulseAudio 互換サービスが必要です。
+
 「Win4Wine 設定」からスナップを切り替えられます。ログオン画面の文言・太字・斜体や、登録済みの起動画面を変更するには `--system-settings` を指定してシステム設定ヘルパーを導入します。設定の変更には polkit で管理者認証が必要です。自動ログオンを許可できるのは本人の Win2k prefix に限り、LightDM の起動前に許可を再確認します。`greeter/install-settings.sh --remove` でこのヘルパーと Win4Wine が管理する自動ログオンを取り除けます。
 
 ## 起動・終了画面と音

@@ -91,6 +91,7 @@ class Session:
         self.clipserve = None
         self.display_watcher = None
         self.clipman = None
+        self.win2k_tray = self.env.get('WIN4WINE_TRAY_EXTENSIONS') == '1'
         for key in ('WIN4WINE_SNIP_SCRIPT', 'WIN4WINE_SNIP_DIR', 'WIN4WINE_CLIP_HISTORY'):
             self.env.pop(key, None)
         if not self.compositor and self.snip.is_file():
@@ -732,7 +733,7 @@ class Session:
             ipc_win = 'Z:' + str(self.ipc).replace('/', '\\')
             proxy = self.spawn([self.wine, str(self.proxy), ipc_win], 'proxy')
             self.keyboard_watch()
-            snip = None
+            snip = tray_helper = None
             shell = self.spawn([self.wine, self.shell['command']], 'xp-shell')
             started = time.monotonic()
             ready = False
@@ -761,6 +762,10 @@ class Session:
                     else:
                         self.hide_welcome()
                     snip = self.start_clipboard()
+                    if self.win2k_tray:
+                        helper = Path(self.env['WINEPREFIX']) / 'drive_c/win2k/xptray.exe'
+                        if helper.is_file():
+                            tray_helper = self.spawn([self.wine, str(helper)], 'win2k-tray')
                     if attempt == 1:
                         self.play_sound('SystemStart')
                         if self.system_settings:
@@ -816,6 +821,8 @@ class Session:
             self.halt(proxy)
             if snip:
                 self.halt(snip)
+            if tray_helper:
+                self.halt(tray_helper)
             # Release the prior desktop manager too; environment is inherited at its creation.
             self.stop_wine()
             now = time.monotonic()

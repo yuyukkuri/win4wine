@@ -11,6 +11,7 @@
 #
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
 #
+#   --xp-tray-media PATH    optional XP resources for the Win2k wireless dialogs
 #   --system-settings      install the privileged Win2k settings helper and autologin reconciler
 #   --shutdown-audio       retain the selected sound device during Win2k shutdown
 #   --plymouth             install the Win2k boot artwork from --media (Fedora with dracut)
@@ -68,6 +69,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
 media=
+xp_tray_media=
 extended_core=
 system_settings=no
 shutdown_audio=no
@@ -85,6 +87,7 @@ prebuilt=
 shadowfb=yes
 while (($#)); do
     case $1 in
+        --xp-tray-media) xp_tray_media=${2:?--xp-tray-media needs a path}; shift 2 ;;
         --system-settings) system_settings=yes; shift ;;
         --shutdown-audio) shutdown_audio=yes; shift ;;
         --plymouth) plymouth=yes; shift ;;
@@ -150,10 +153,11 @@ fi
 [[ -z $smoothing || $smoothing == standard || $smoothing == cleartype ]] ||
     { printf -- '--font-smoothing is standard or cleartype\n' >&2; exit 2; }
 [[ -z $media ]] || media=$(realpath -e -- "$media")
-if [[ $shell != win2k && ( $plymouth == yes || $shutdown_audio == yes || $system_settings == yes ) ]]; then
+if [[ $shell != win2k && ( -n $xp_tray_media || $plymouth == yes || $shutdown_audio == yes || $system_settings == yes ) ]]; then
     printf 'These optional components require --shell win2k.\n' >&2
     exit 2
 fi
+[[ -z $xp_tray_media ]] || xp_tray_media=$(realpath -e -- "$xp_tray_media")
 [[ -z $extended_core ]] || extended_core=$(realpath -e -- "$extended_core")
 if [[ $plymouth == yes && -z $extended_core && ! -f $media ]]; then
     echo 'Supply the Windows 2000 ISO with --media, or an extended core with --blackwingcat-core.' >&2
@@ -541,6 +545,16 @@ elif [[ $shell == win2k ]]; then
             --home "$HOME" --wine "$wine" --lang "$lang" > "$local/prefix-win2k.log" 2>&1 ||
             { tail -20 "$local/prefix-win2k.log" >&2; printf 'Prefix creation failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
+    fi
+    tray_assets=$local/assets/tray
+    if [[ -n $xp_tray_media ]]; then
+        mkdir -p "$local/tmp"
+        TMPDIR=$local/tmp python3 "$root/extract/extract.py" "$xp_tray_media" "$local/win2k-xp-tray" --only tray
+        tray_assets=$local/win2k-xp-tray/tray
+    fi
+    if [[ -s $tray_assets/xpsp2res.dll && -s $tray_assets/netshell.dll ]]; then
+        install -Dm644 "$tray_assets/xpsp2res.dll" "$prefix/drive_c/xp/tray/xpsp2res.dll"
+        install -Dm644 "$tray_assets/netshell.dll" "$prefix/drive_c/xp/tray/netshell.dll"
     fi
     if [[ -n $dpi ]]; then
         WINEPREFIX=$prefix WINE=$wine python3 "$root/prefix/display.py" --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
