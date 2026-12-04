@@ -116,6 +116,19 @@ def main(monitors=None):
                 r = window.get_geometry()
                 return r.x, r.y, r.width, r.height
 
+            # The Win32 tray can already have the right rectangle while X
+            # still has it on the previous output after a primary change.
+            original_dock = rect(dock)
+            px, py, pw, ph = primary
+            dx, dy, dw, dh = original_dock
+            for n, (advertised_width, new_y) in enumerate(((pw, py), (pw + 1, dy), (pw, dy))):
+                move = ipc / f'44-{n}.cmd'
+                temp = move.with_suffix('.tmp')
+                temp.write_text(f'taskbar {dock.id:x} {px} {py} {advertised_width} {ph} {dx} {new_y} {dw} {dh}\n')
+                temp.replace(move)
+                wait(lambda: not move.exists(), 'taskbar geometry command consumed')
+                assert rect(dock) == (dx, py if n < 2 else dy, dw, dh), 'only the current primary can move the tray'
+
             def alt_drag(x, y, dest_x, dest_y):
                 alt = d.keysym_to_keycode(XK.XK_Alt_L)
                 xtest.fake_input(d, X.MotionNotify, x=x, y=y)
