@@ -1,0 +1,36 @@
+From: 舞宮@杳冥電報社 <81225778+yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] win32u: expose Windows 2000 display mode fields to Display Properties
+
+Purpose: Allow the original display applet to enumerate modes.
+Windows behavior: A Windows 2000 SP4 probe returned dmFields 007c0000 and a minimum
+refresh rate of one for enumerated modes.
+Wine before: Wine under Xvfb returned 003c0080 and no refresh rate, preventing the
+applet from initializing.
+Change: Adjust the returned mode fields for the Win2k shell without changing stored
+modes.
+Scope: Win2k mode enumeration.
+---
+ dlls/win32u/sysparams.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 3c8a46f..dd634f6 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -4451,6 +4451,16 @@ static BOOL source_enum_display_settings( const struct source *source, UINT inde
+         {
+             memcpy( &devmode->dmFields, &source_mode->dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );
+             devmode->dmDisplayFlags &= ~WINE_DM_UNSUPPORTED;
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                /* The legacy API reports display fields and uses 1 for the
++                 * adapter's default refresh when timings are unavailable. */
++                devmode->dmFields &= DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
++                                     DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY;
++                if (!(devmode->dmFields & DM_DISPLAYFREQUENCY) || !devmode->dmDisplayFrequency)
++                    devmode->dmDisplayFrequency = 1;
++                devmode->dmFields |= DM_DISPLAYFREQUENCY;
++            }
+             return TRUE;
+         }
+     }

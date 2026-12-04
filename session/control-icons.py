@@ -1,58 +1,8 @@
-"""Generate the Control Panel icon resources for the bridge build."""
-
+"""Prepare the Wine logo for the Win4Wine settings applet."""
 from io import BytesIO
 from pathlib import Path
 import struct
 import sys
-
-
-COLOURS = {
-    'k': (40, 45, 55), 'g': (139, 149, 159), 'w': (246, 248, 251),
-    'b': (42, 103, 164), 'l': (125, 187, 228), 'r': (131, 26, 55),
-    'p': (200, 62, 93),
-}
-ICONS = {
-    'settings': (
-        '................', '....kkkkkkkk....', '....kwwwwwwk....', '....kwwwwwwk....',
-        '....kppppppk....', '....kprrrrpk....', '....krrrrrrk....', '.....krrrrk.....',
-        '......kkkk......', '.......kk.......', '.......kk.......', '.......kk.......',
-        '......kwgk......', '.....kwwggk.....', '.....kkkkkk.....', '................',
-    ),
-    'network': (
-        '................', '.kkkkkk.........', '.kllllk.........', '.kbbbbk.........',
-        '.kkkkkk.........', '...kk...........', '...kkkk.........', '......k.........',
-        '......kkk.......', '........k.......', '........kkkkkkk.', '........klllllk.',
-        '........kbbbbbk.', '........kkkkkkk.', '..........kkk...', '................',
-    ),
-}
-
-
-def image(rows, size):
-    pixels = []
-    mask = []
-    for y in reversed(range(size)):
-        bits = 0
-        for x in range(size):
-            colour = COLOURS.get(rows[y * 16 // size][x * 16 // size])
-            r, g, b = colour or (0, 0, 0)
-            pixels.extend((b, g, r, 255 if colour else 0))
-            bits = (bits << 1) | (not colour)
-        # Each AND-mask scanline is aligned to a DWORD.
-        stride = ((size + 31) // 32) * 4
-        mask.append((bits << (stride * 8 - size)).to_bytes(stride, 'big'))
-    header = struct.pack('<IiiHHIIiiII', 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
-    return header + bytes(pixels) + b''.join(mask)
-
-
-def icon(rows):
-    sizes = (16, 32, 48)
-    images = [image(rows, size) for size in sizes]
-    offset = 6 + 16 * len(images)
-    entries = []
-    for size, data in zip(sizes, images):
-        entries.append(struct.pack('<BBBBHHII', size, size, 0, 0, 1, 32, len(data), offset))
-        offset += len(data)
-    return struct.pack('<HHH', 0, 1, len(images)) + b''.join(entries + images)
 
 
 def wine_logo(winecfg, destination):
@@ -87,10 +37,4 @@ def wine_logo(winecfg, destination):
 
 
 if __name__ == '__main__':
-    destination = Path(sys.argv[1])
-    (destination / 'win4wine-network.ico').write_bytes(icon(ICONS['network']))
-    settings = destination / 'win4wine-settings.ico'
-    if len(sys.argv) > 2:
-        wine_logo(Path(sys.argv[2]), settings)
-    elif not settings.exists():
-        settings.write_bytes(icon(ICONS['settings']))
+    wine_logo(Path(sys.argv[2]), Path(sys.argv[1]) / 'win4wine-settings.ico')

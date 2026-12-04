@@ -105,13 +105,27 @@ def write_layouts(target, saved, mode=0o600):
     return True
 
 
+def is_login_display(env):
+    """Only the X server of this local login supplies the greeter's layout."""
+    session = env.get('XDG_SESSION_ID')
+    display_name = env.get('DISPLAY', '').removesuffix('.0')
+    if not session or not env.get('XDG_SEAT') or not re.fullmatch(r':[0-9]+', display_name):
+        return False
+    try:
+        result = subprocess.run(['loginctl', 'show-session', '--property=Display', '--value', '--', session],
+                                env=env, capture_output=True, text=True, timeout=2, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return display_name == result.stdout.strip().removesuffix('.0')
+
+
 def publish_login_layout(saved):
     target = login_layout(os.getuid())
     if target.parent.is_dir() and load(target, 'layouts', list) != saved:
         write_layouts(target, saved, mode=0o644)
 
 
-def remember(outputs):
+def remember(outputs, *, publish=False):
     if not any(outputs.values()):
         return False
     saved = layouts()
@@ -125,7 +139,8 @@ def remember(outputs):
             return False
         if not write_layouts(target, saved):
             return False
-    publish_login_layout(saved)
+    if publish:
+        publish_login_layout(saved)
     return True
 
 
@@ -277,6 +292,7 @@ class Watcher:
 
     def run(self, before):
         previous = snapshot(before)[0]
+        publish = is_login_display(self.env)
         connection = None
         try:
             connection = display.Display(self.env.get('DISPLAY'))
@@ -288,8 +304,8 @@ class Watcher:
             if self.fit_initial_taskbar:
                 self.notify(connection, before, before, initial=True)
             if not any(entry.keys() == previous.keys() for entry in layouts()):
-                remember(previous)
-            else:
+                remember(previous, publish=publish)
+            elif publish:
                 publish_login_layout(layouts())
             while True:
                 while connection.pending_events():
@@ -308,7 +324,7 @@ class Watcher:
                         if set_primary(self.env, current):
                             after = query(self.env)
                             current = snapshot(after)[0]
-                        remember(current)
+                        remember(current, publish=publish)
                     self.notify(connection, before, after)
                     before = after
                     previous = current

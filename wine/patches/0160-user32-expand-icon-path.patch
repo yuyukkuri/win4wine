@@ -1,0 +1,39 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] user32: expand environment variables in icon paths
+
+Purpose: Find icons for shortcuts and registered icon locations.
+Windows behavior: ExtractIconExW accepts paths containing a variable such as
+%SystemRoot%.
+Wine before: SearchPathW looked up the literal variable and the shell used a
+fallback icon.
+Change: Expand the environment string before looking up the icon file.
+Scope: File-backed icon extraction.
+---
+ dlls/user32/exticon.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/dlls/user32/exticon.c b/dlls/user32/exticon.c
+index d0bfced..352898c 100644
+--- a/dlls/user32/exticon.c
++++ b/dlls/user32/exticon.c
+@@ -266,10 +266,20 @@ static UINT ICO_ExtractIconExW(
+ 	HANDLE		fmapping;
+ 	DWORD		fsizeh,fsizel;
+         WCHAR		szExePath[MAX_PATH];
++        WCHAR		szExpanded[MAX_PATH];
+         DWORD		dwSearchReturn;
++        DWORD		dwExpanded;
+ 
+ 	TRACE("%s, %d, %d %p 0x%08x\n", debugstr_w(lpszExeFileName), nIconIndex, nIcons, pIconId, flags);
+ 
++        /* Windows expands environment variables in the icon file path:
++         * shortcut icon locations and registered icon strings are
++         * commonly stored unexpanded ("%SystemRoot%\\system32\\..."),
++         * and the shell passes them through unchanged. */
++        dwExpanded = ExpandEnvironmentStringsW(lpszExeFileName, szExpanded, ARRAY_SIZE(szExpanded));
++        if (dwExpanded && dwExpanded <= ARRAY_SIZE(szExpanded))
++            lpszExeFileName = szExpanded;
++
+         dwSearchReturn = SearchPathW(NULL, lpszExeFileName, NULL, ARRAY_SIZE(szExePath), szExePath, NULL);
+         if ((dwSearchReturn == 0) || (dwSearchReturn > ARRAY_SIZE(szExePath)))
+         {

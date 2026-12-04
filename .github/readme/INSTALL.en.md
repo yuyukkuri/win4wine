@@ -4,15 +4,16 @@
 
 > [!WARNING]
 > - Obtain the Windows XP ISO yourself, and use this at your own risk (see [Caution in the README](README.en.md#caution)).
-> - This is an experimental project. These instructions assume a fresh installation;
+> - This is an experimental project. It has only been tested on a **freshly installed Debian 13** set up with `scripts/setup.sh`;
 >   installing it on a system already in use has not been tried. The script installs packages and may change LightDM's
 >   settings (see "2. What the script does"). A virtual machine or a spare machine is recommended.
 
 ## Requirements
 
-- A **Debian 13 (trixie) or Fedora x86_64** machine (real or virtual). No desktop environment is needed.
+- A **Debian 13 (trixie) amd64** machine (real or virtual). No desktop environment is needed.
   On Arch Linux and its derivatives (CachyOS, ...), `scripts/setup.sh` installs the same packages with pacman
   and keeps the display manager in use (untested beyond the package step). The checkout path must not contain spaces.
+  For an ARM64 machine, see "ARM64 machines (Box64, experimental)" below.
 - A **Windows XP Professional SP3 (x86) ISO** (or an XP Windows directory), **Japanese or English**; which one is
   detected from the ISO.
 - Network access (packages and the Wine source) and **about 40 GB of free space** (Wine's source and build).
@@ -28,15 +29,6 @@ cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
 
-On Fedora, pass the same arguments to `scripts/setup-fedora.sh`. It installs dependencies through DNF.
-
-```sh
-scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
-```
-
-To use the BlackWingCat Extended Kernel startup artwork, supply your own Extended Kernel package and follow
-the [Plymouth theme setup](../../docs/win2k.md#セッション設定と通知領域).
-
 | Option | Meaning |
 |---|---|
 | `--media PATH` | the XP ISO or Windows directory (required); with `--shell win7`, a Windows 7 SP1 x64 ISO |
@@ -45,13 +37,11 @@ the [Plymouth theme setup](../../docs/win2k.md#セッション設定と通知領
 | `--theme luna\|classic` | `luna` (default: XP's "Windows XP" theme, the XP-style Start menu, the Bliss wallpaper) or `classic` (XP's "Windows Classic" theme, the classic Start menu, no wallpaper) |
 | `--dpi N` | the screen's DPI (XP's "DPI setting"): 96 (normal), 120 (large) or any value from 19 to 480; for the XP shell, the Linux applications in its session and the Welcome screen |
 | `--wayland` | also install the Wayland session "XP Shell (Wine, Wayland)" (builds labwc and wlroots): a scale per monitor, scales such as 125% or 150%, XP frames for Wayland applications; with `--greeter` it becomes the Welcome screen's default session. **Even more experimental than the X11 session** (tested less, with known limits; [docs/wayland.md](../../docs/wayland.md)) |
-| `--wine-install DIR` | reuse a Wine built with the same patches on the same distribution (a copy of `.local/wine-install`) |
+| `--wine-install DIR` | use a Wine built on another Debian 13 machine (a copy of its `.local/wine-install`) instead of building it here |
 | `--jobs N` | parallel jobs for the Wine build (default: the number of CPUs) |
 | `--no-shadowfb` | on a virtual machine, leave the way X draws as it is (step 8 of "2. What the script does") |
 | `--shell reactos` | set up ReactOS's shell instead of XP's (no `--media`; see "The ReactOS shell" below) |
 | `--shell win7` | set up Windows 7's shell (experimental); `--media` is a Windows 7 ISO (see "The Windows 7 shell" below) |
-| `--shell win2k` | set up [the Windows 2000 shell](../../docs/win2k.md) using Windows 2000 SP4 media |
-| `--xp-tray-media PATH` | optionally extract extra Wi-Fi resources for the Windows 2000 session from your XP SP3 media |
 | `--lang ja\|en` | the ReactOS shell's language (default: `ja` if the current locale is Japanese, else `en`) |
 
 If it fails, just run it again: finished steps are skipped. Everything it builds stays in `.local/` of this checkout.
@@ -102,6 +92,10 @@ scripts/setup.sh --media /path/to/English-XP.iso --greeter
 
 Once it works, you can delete the `-ja` folders.
 
+## Windows 2000 shell
+
+Run `scripts/setup.sh --shell win2k --media PATH` with your 32-bit Windows 2000 Professional SP4 media. Add `--greeter` to install the Windows 2000 logon screen for LightDM. At login, select **Windows 2000 Shell (Wine, X11)**. The setup builds a dedicated Wine profile and prefix for this session.
+
 ## The ReactOS shell
 
 Without an XP ISO, set up ReactOS's shell (classic look):
@@ -136,6 +130,39 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - `--theme` and `--wayland` are not available for it yet; `--dpi` is.
 - Tested with Japanese Windows 7 Professional SP1. English was tried with that media's strings (MUI) replaced by those of the English language pack (KB2483139); English installation media itself has not been tried yet. The language follows the media, and English Windows 7 is set up with the English locale (`en_US.UTF-8`). Details: [docs/windows7.md](../../docs/windows7.md) (Japanese).
 
+## ARM64 machines (Box64, experimental)
+
+On ARM64 Linux, the Wine built for x86-64 runs under [Box64](https://github.com/ptitSeb/box64).
+labwc (`wayland/build.sh`) and Python are the ARM64 machine's own.
+
+- Tested on an AYN Thor (Snapdragon 8 Gen 2) running a Fedora 44 based OS, with Box64 0.4.5, the Wayland session, and the
+  ReactOS, English XP and English Windows 7 shells (this repository at 45d7286). `setup.sh` was not used: the prefixes were
+  made with `prefix/create.py`, `prefix/reactos.py` and `prefix/win7.py`, and a launcher of its own ran `session/supervisor.py`.
+  labwc was built for ARM64 with `wayland/build.sh`'s versions, patches and options. `setup.sh` on ARM64 Debian 13 is untested.
+- Under FEX, a prefix made with the same Wine lacked its 32-bit DLLs (`syswow64`), and the 32-bit shells did not run
+  ([docs/history/investigations.md](../../docs/history/investigations.md), Japanese).
+
+1. Build Wine on an x86-64 Debian 13 machine (or in `scripts/debian.sh`'s chroot there): `./wine/build.sh`.
+2. Copy its `.local/wine-install` and that x86-64 Debian 13 file system (for the chroot, `.local/debian`) to the ARM64
+   machine. Box64 loads from it the libraries it does not replace with its native ARM64 ones (`libgcc_s.so.1`, ...).
+3. Install Box64 ([Box64's build guide](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)).
+4. Make a directory that runs this Wine under Box64:
+
+   ```sh
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
+       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+5. Use it as the Wine: with `setup.sh`, `--wine-install .local/wine-box64` (untested on ARM64 Debian 13); for a manual
+   installation ([docs/development.md](../../docs/development.md), Japanese), give
+   `.local/wine-box64/bin/wine` to session.json's `wine` and to the prefix tools' `--wine`.
+
+- `.local/wine-box64/bin/wine` and `wineserver` are small scripts that run Wine's own programs under Box64. They cannot be
+  links: the session follows links and would run the x86-64 Wine directly, which fails. `lib/` and `share/` link to Wine's.
+- The shell starts more slowly under Box64; on the Thor, session.json's `readiness_timeout` was set to 90.
+- Do not put the x86-64 Debian's Python modules in `PYTHONPATH`: they broke the ARM64 Python's GI there (only Box64 uses
+  the `--libs` libraries).
+
 ## 3. Log in
 
 Restart the display manager (or reboot).
@@ -162,7 +189,7 @@ Restart the display manager (or reboot).
 | `wine`, `prefix` | (written by setup.sh) | absolute paths of the Wine and prefix to use |
 | `locale` | `ja_JP.UTF-8` (`en_US.UTF-8` for English XP) | the session's locale |
 | `input_method` | `fcitx5` (none for English XP) | the input method; leave it out to start none |
-| `linux_font` | `MS UI Gothic` (`Tahoma` for English XP) | font of Linux applications; `null` leaves it alone |
+| `linux_font` | `MS UI Gothic` (`Tahoma` for English XP and for the ReactOS and Windows 7 shells in English) | font of Linux applications; `null` leaves it alone |
 | `linux_menu` | `true` | list Linux applications in the Start menu |
 | `welcome_screen` | `true` | show XP's screens after login and while logging off (Windows 7's "Welcome", "Logging off" and so on for the Windows 7 shell) |
 | `cursor_theme` | `win4wine-xp` | cursor theme; `null` for none |
@@ -172,6 +199,10 @@ Restart the display manager (or reboot).
 | `primary` | the leftmost output | the output the Wayland session makes Win32's primary monitor; XP's desktop and taskbar are on it |
 | `composite` | `true` | the X server keeps the contents of Wine's windows (Composite's automatic redirection): moving or closing a window no longer shows the Wine windows below black until they repaint. `false` turns it off |
 | `window_snap` | `false` | `true` lets windows snap to half of the screen (like Windows 7's Aero Snap; XP has no such thing): Win+Left/Right for the left or right half, Win+Up to maximize, Win+Down to restore or minimize; dragging a title bar to the left or right edge of the screen snaps it to that half, to the top edge maximizes it; dragging a maximized window's title bar restores it. Takes effect at the next login |
+| `screen_capture` | `false` | On X11, Win+Shift+S selects a region and copies the image to the clipboard. Requires `maim`. |
+| `clipboard_history` | `false` | On X11, Win+V opens the clipboard history. Requires `xfce4-clipman` and `xfce4-popup-clipman`. An existing clipboard manager keeps its selection. |
+
+On X11, dragging a window to an edge snaps it within that monitor's work area. Dragging to a corner selects a quarter. The session stores the layout, rotation, refresh rate, primary output and enabled outputs in `~/.config/win4wine/display-layout.json` for each combination of connected outputs. At the next login it restores the modes the monitors still offer.
 
 ## Changing the look and the text size
 

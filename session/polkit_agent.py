@@ -1,4 +1,4 @@
-"""The dialog half of the win4wine polkit agent (H68).
+"""The dialog half of the win4wine polkit agent.
 
 The supervisor or the settings applet starts pkttyagent for its
 own pkexec calls and hands this process the master side of

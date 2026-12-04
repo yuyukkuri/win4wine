@@ -1,0 +1,65 @@
+From: 舞宮@杳冥電報社 <81225778+yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] dlls: restrict the dedicated Wine runtime to its Windows 2000 session
+
+Purpose: Keep ordinary prefixes on the common Wine build.
+Windows behavior: The native shell uses system-wide Win32 contracts within its own
+Windows 2000 installation.
+Wine before: An ordinary Wine command could start an unrelated prefix with this
+specialized build.
+Change: Require the external Win2k session at the loader and server entry points.
+Keep loader version and help queries available.
+Scope: Dedicated Win2k build only.
+---
+ dlls/ntdll/unix/loader.c | 4 ++++
+ server/main.c            | 9 +++++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index cb700dd..2de88d0 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -91,6 +91,7 @@
+ #include "winternl.h"
+ #include "unix_private.h"
+ #include "wine/list.h"
++#include "wine/win4wine.h"
+ #include "ntsyscalls.h"
+ #include "wine/debug.h"
+ 
+@@ -2284,6 +2285,9 @@ DECLSPEC_EXPORT void __wine_main( int argc, char *argv[] )
+     if (!getenv( "WINELOADERNOEXEC" ) || argc <= 1) check_command_line( argc, argv );
+     unsetenv( "WINELOADERNOEXEC" );
+ 
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        fatal_error( "this Wine build is for the Win4Wine Windows 2000 session; use the common Wine build\n" );
++
+ #ifdef RLIMIT_NOFILE
+     set_max_limit( RLIMIT_NOFILE );
+ #endif
+diff --git a/server/main.c b/server/main.c
+index 46419a0..550e753 100644
+--- a/server/main.c
++++ b/server/main.c
+@@ -26,6 +26,7 @@
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <strings.h>
+ #include <sys/time.h>
+ #include <unistd.h>
+ #ifdef HAVE_SYS_RESOURCE_H
+@@ -243,6 +244,14 @@ static void init_limits(void)
+ 
+ int main( int argc, char *argv[] )
+ {
++    const char *shell = getenv( "WIN4WINE_SHELL" );
++
++    if (!getenv( "WIN4WINE_EXTERNAL_SHELL" ) || !shell || strcasecmp( shell, "win2k" ))
++    {
++        fprintf( stderr, "wineserver: this Wine build is for the Win4Wine Windows 2000 session; use the common Wine build\n" );
++        return 1;
++    }
++
+     setvbuf( stderr, NULL, _IOLBF, 0 );
+     server_argv0 = argv[0];
+     parse_options( argc, argv, "d::fhk::p::vw", long_options, option_callback );

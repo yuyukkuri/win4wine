@@ -23,33 +23,45 @@ def level(entry):
     return round(max((channel['value'] for channel in channels), default=0) * 100 / 65536)
 
 
-def emit(kind, entry, label):
+def emit(kind, entry, label, port=None):
     label = ' '.join(label.split())
-    print(kind, entry['index'], level(entry), int(entry['mute']), label, sep='\t')
+    # Only this stable identifier crosses the Windows command-line boundary.
+    token = port.encode().hex() if port else '-'
+    print(kind, entry['index'], level(entry), int(entry['mute']), token, label, sep='\t')
 
 
-def outputs():
-    for sink in entries('sinks'):
-        ports = sink.get('ports') or []
-        if not ports or any(port.get('availability') != 'not available' for port in ports):
-            yield sink
+def available_ports(sink):
+    return [port for port in sink.get('ports') or [] if port['availability'] != 'not available']
 
 
 def snapshot():
     default = pactl('get-default-sink').strip()
-    for sink in outputs():
-        emit('default' if sink['name'] == default else 'sink', sink, sink['description'])
+    for sink in entries('sinks'):
+        current = sink['name'] == default
+        ports = available_ports(sink)
+        if sink.get('ports'):
+            for port in ports:
+                selected = current and sink.get('active_port') == port['name']
+                emit('default' if selected else 'sink', sink,
+                     f"{sink['description']} — {port['description']}", port['name'])
+        else:
+            emit('default' if current else 'sink', sink, sink['description'])
     for stream in entries('sink-inputs'):
         props = stream['properties']
         label = props.get('application.name') or props.get('media.name') or f"#{stream['index']}"
         emit('application', stream, label)
 
 
-def set_output(index):
-    target = next((sink for sink in outputs() if sink['index'] == index), None)
-    if target is None:
+def set_output(index, port=None):
+    target = next((sink for sink in entries('sinks') if sink['index'] == index), None)
+    if target is None or (target.get('ports') and not available_ports(target)):
         raise ValueError('audio output is unavailable')
     name = target['name']
+    if port:
+        if not any(item['name'] == port for item in available_ports(target)):
+            raise ValueError('audio port is unavailable')
+        if target.get('active_port') != port:
+            pactl('set-sink-port', name, port)
     pactl('set-default-sink', name)
     failed = set()
     # Streams can have their own target. Selecting the default also needs
@@ -64,13 +76,19 @@ def set_output(index):
     if failed and any(item['index'] in failed and item['sink'] != index
                       for item in entries('sink-inputs')):
         raise ValueError('could not move all active audio streams')
+    if pactl('get-default-sink').strip() != name:
+        raise ValueError('default output did not change')
+    if port and not any(sink['index'] == index and sink.get('active_port') == port for sink in entries('sinks')):
+        raise ValueError('active output port did not change')
 
 
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('snapshot')
-    commands.add_parser('output').add_argument('index', type=int)
+    output = commands.add_parser('output')
+    output.add_argument('index', type=int)
+    output.add_argument('port', nargs='?', default='-')
     set_control = commands.add_parser('set')
     set_control.add_argument('target', choices=('sink', 'sink-input'))
     set_control.add_argument('index', type=int)
@@ -80,7 +98,7 @@ def main():
     if args.command == 'snapshot':
         snapshot()
     elif args.command == 'output':
-        set_output(args.index)
+        set_output(args.index, bytes.fromhex(args.port).decode() if args.port != '-' else None)
     else:
         value = f'{max(0, min(150, args.value))}%' if args.control == 'volume' else int(bool(args.value))
         pactl(f'set-{args.target}-{args.control}', args.index, value)

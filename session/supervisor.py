@@ -81,17 +81,27 @@ class Session:
             self.env.update(WIN4WINE_SECURITY_SCRIPT=str(ROOT / 'session/win2k-security.py'),
                             WIN4WINE_LOGON_TIME=str(time.time()),
                             WIN4WINE_TASKBAR_READY='Z:' + str(self.ipc / 'taskbar-ready').replace('/', '\\'))
-        if self.shell['name'] == 'win2k':
-            self.env['WIN4WINE_AUDIO_SCRIPT'] = str(ROOT / 'xp-explorer/helpers/audio.py')
+        self.system_settings = (self.shell['name'] == 'win2k' and
+                                Path('/usr/local/lib/win4wine/win4wine-settings-helper').is_file() and
+                                config.get('system_settings', display_layout.is_login_display(self.env)))
         # Opt-in: snap windows with Win+arrows or by dragging to a screen edge.
         if config.get('window_snap'):
             self.env['WIN4WINE_WINDOW_SNAP'] = '1'
         self.snip = ROOT / '.local/bridge/snip.exe'
         self.clipserve = None
         self.display_watcher = None
-        if not self.compositor and self.snip.is_file() and shutil.which('maim'):
-            self.env['WIN4WINE_SNIP_SCRIPT'] = str(ROOT / 'session/snip.sh')
-            self.env['WIN4WINE_SNIP_DIR'] = str(self.ipc)
+        self.clipman = None
+        self.win2k_tray = self.env.get('WIN4WINE_TRAY_EXTENSIONS') == '1'
+        for key in ('WIN4WINE_SNIP_SCRIPT', 'WIN4WINE_SNIP_DIR', 'WIN4WINE_CLIP_HISTORY'):
+            self.env.pop(key, None)
+        if not self.compositor and self.snip.is_file():
+            default = self.shell['name'] == 'win2k'
+            if config.get('screen_capture', default) and shutil.which('maim'):
+                self.env['WIN4WINE_SNIP_SCRIPT'] = str(ROOT / 'session/snip.sh')
+                self.env['WIN4WINE_SNIP_DIR'] = str(self.ipc)
+            if (config.get('clipboard_history', default) and shutil.which('xfce4-clipman')
+                    and shutil.which('xfce4-popup-clipman')):
+                self.env['WIN4WINE_CLIP_HISTORY'] = '1'
         self.input_method = config.get('input_method')
         if self.input_method not in (None, 'fcitx5'):
             raise SystemExit('Unsupported input_method')
@@ -183,11 +193,14 @@ class Session:
         self.env['WIN4WINE_POWER_RESULT'] = 'Z:' + str(self.power_result).replace('/', '\\')
 
     def language(self):
-        """The language of the XP prefix's media (prefix/create.py); Japanese before English was supported."""
+        """The language of the prefix's media: "language" in the XP prefix's marker
+        (prefix/create.py; Japanese before English was supported), "lang" in the
+        ReactOS and Windows 7 prefixes' (prefix/reactos.py, prefix/win7.py)."""
         try:
-            return json.loads((self.prefix / self.shell['marker']).read_text()).get('language', 'ja')
+            marker = json.loads((self.prefix / self.shell['marker']).read_text())
         except (OSError, ValueError):
             return 'ja'
+        return marker.get('language') or marker.get('lang') or 'ja'
 
     def font_config(self):
         """Prefer one family for Linux applications' sans-serif text.
@@ -220,10 +233,13 @@ class Session:
         return target
 
     def xim_server(self, name):
-        """Whether an XIM server of this name is already registered on the display."""
+        """Whether an XIM server of this name is registered on the display and
+        running: its name stays in XIM_SERVERS when the server ends (a crash),
+        but the selection of that name has no owner then."""
         servers = self.d.screen().root.get_full_property(self.d.intern_atom('XIM_SERVERS'), X.AnyPropertyType)
         wanted = '@server=' + name
-        return bool(servers) and any(self.d.get_atom_name(atom) == wanted for atom in servers.value)
+        return bool(servers) and any(self.d.get_atom_name(atom) == wanted and
+                                     self.d.get_selection_owner(atom) != X.NONE for atom in servers.value)
 
     def fcitx_defaults(self):
         """XP's IME shows its mode in the taskbar, not beside the caret.
@@ -288,12 +304,11 @@ class Session:
 
     def start_polkit_agent(self):
         """Register pkttyagent for this session and bridge its
-        prompts to a dialog (H68).
+        prompts to a dialog.
 
         pkttyagent must be this process's own child: polkit does
         not route an authentication request to an agent registered
-        from a cousin process (measured 2026-11-18 -- sibling
-        children of one parent route, cousins do not). The
+        from a cousin process. The
         supervisor is the process that runs pkexec (greeter_sync),
         so it hosts the agent and passes the pty's master side to
         the dialog bridge (session/polkit_agent.py).
@@ -682,10 +697,10 @@ class Session:
         # Linux tray icons (StatusNotifierItem) reach the XP notification
         # area through the proxy; the input method shows its mode there.
         self.spawn(['python3', str(ROOT / 'bridge-wm/tray.py'), '--ipc', str(self.ipc)], 'tray')
-        if win2k and shutil.which('pkttyagent'):
+        if self.system_settings and shutil.which('pkttyagent'):
             # No desktop environment provides a polkit agent in
             # this session; without one the settings helper can
-            # never be authorized (H68). Register ours at startup
+            # never be authorized. Register ours at startup
             # so it is ready when the greeter sync asks.
             self.start_polkit_agent()
         im = self.start_input_method()
@@ -746,21 +761,20 @@ class Session:
                         self.show_desktop(windows)
                     else:
                         self.hide_welcome()
-                    if 'WIN4WINE_SNIP_SCRIPT' in self.env:
-                        snip = self.start_clipboard()
-                    if win2k:
+                    snip = self.start_clipboard()
+                    if self.win2k_tray:
                         helper = Path(self.env['WINEPREFIX']) / 'drive_c/win2k/xptray.exe'
                         if helper.is_file():
                             tray_helper = self.spawn([self.wine, str(helper)], 'win2k-tray')
                     if attempt == 1:
                         self.play_sound('SystemStart')
-                        if win2k:
+                        if self.system_settings:
                             # The logon screen's settings live in
                             # this prefix (the genuine applets write
                             # them); mirror them to the greeter
                             # through the settings helper. This runs
                             # once the desktop is up: the helper's
-                            # authorization prompt (H68) must not
+                            # authorization prompt must not
                             # open under the logon splash, where the
                             # user cannot see it. In a thread so the
                             # session stays supervised while the
@@ -796,7 +810,7 @@ class Session:
                 if getattr(self, 'polkit_bridge', None) is not None \
                         and self.polkit_bridge.poll() is not None:
                     # pkttyagent serves one conversation and then
-                    # exits (H68); keep a fresh agent registered for
+                    # exits; keep a fresh agent registered for
                     # the next settings change.
                     self.start_polkit_agent()
             if self.stopping:
@@ -823,12 +837,16 @@ class Session:
                 time.sleep(1)
 
     def start_clipboard(self):
-        if self.clipserve is None or self.clipserve.poll() is not None:
+        capture = self.env.get('WIN4WINE_SNIP_SCRIPT')
+        history = self.env.get('WIN4WINE_CLIP_HISTORY')
+        if not (capture or history):
+            return None
+        if capture and (self.clipserve is None or self.clipserve.poll() is not None):
             self.clipserve = self.spawn(['python3', str(ROOT / 'session/clipserve.py')], 'clipserve')
-            if shutil.which('xfce4-clipman') and not self.d.get_selection_owner(
-                    self.d.intern_atom('CLIPBOARD_MANAGER')):
-                self.spawn(['xfce4-clipman'], 'clipman')
-        return self.spawn([self.wine, str(self.snip), self.env['WIN4WINE_SNIP_SCRIPT']], 'snip')
+        if history and (self.clipman is None or self.clipman.poll() is not None):
+            if not self.d.get_selection_owner(self.d.intern_atom('CLIPBOARD_MANAGER')):
+                self.clipman = self.spawn(['xfce4-clipman'], 'clipman')
+        return self.spawn([self.wine, str(self.snip)], 'snip')
 
     def restart_input_method(self, restarts):
         """Restart an input method that exited, at most three times in two minutes."""
@@ -1117,8 +1135,9 @@ if __name__ == '__main__':
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
     session = Session(json.loads(args.config.read_text()))
-    session.env.update(WIN4WINE_SESSION_CONFIG=str(args.config.resolve()),
-                       WIN4WINE_SETTINGS_SCRIPT=str(ROOT / 'session/win4wine-settings.py'))
+    if session.shell['name'] == 'win2k':
+        session.env.update(WIN4WINE_SESSION_CONFIG=str(args.config.resolve()),
+                           WIN4WINE_SETTINGS_SCRIPT=str(ROOT / 'session/win4wine-settings.py'))
     signal.set_wakeup_fd(session.wakeup[1])
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: setattr(session, 'stopping', True))

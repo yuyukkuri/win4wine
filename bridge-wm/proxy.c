@@ -464,11 +464,25 @@ static BOOL refit_taskbar(HWND tray, RECT source, RECT target, LONG x, LONG y, B
     *desired = box;
 move:
     box = *desired;
+    BOOL win2k = windows2000_shell();
     BOOL positioned = EqualRect(&box, &win32) && EqualRect(&box, &actual);
-    if ((positioned && !relocate) || IsRectEmpty(&box)) return TRUE;
+    if (IsRectEmpty(&box) || (positioned && (!win2k || !relocate))) return TRUE;
+    if (!win2k && EqualRect(&box, &win32))
+    {
+        /* SetWindowPos is a no-op once Win32 has rebased the tray, even if
+         * its X window still carries the previous primary output's offset. */
+        unsigned long xid = (unsigned long)(uintptr_t)GetPropW(tray, L"__wine_x11_whole_window");
+        char data[160];
+        snprintf(data, sizeof(data), "taskbar %lx %ld %ld %ld %ld %ld %ld %ld %ld\n", xid, x, y,
+                 target.right - target.left, target.bottom - target.top, box.left + x, box.top + y,
+                 box.right - box.left, box.bottom - box.top);
+        write_command(data);
+        return FALSE;
+    }
     COPYDATASTRUCT copy = {WIN4WINE_TASKBAR_FIT, sizeof(box), &box};
     DWORD_PTR moved;
-    if (!SendMessageTimeoutW(tray, WM_COPYDATA, 0, (LPARAM)&copy, SMTO_ABORTIFHUNG, 200, &moved) || !moved)
+    if (!win2k ||
+        !SendMessageTimeoutW(tray, WM_COPYDATA, 0, (LPARAM)&copy, SMTO_ABORTIFHUNG, 200, &moved) || !moved)
         SetWindowPos(tray, NULL, box.left, box.top, box.right - box.left, box.bottom - box.top,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED);
     /* The RandR transaction can still deliver WM_DISPLAYCHANGE after the
@@ -480,7 +494,7 @@ move:
  * current primary, so the old primary may now have a negative origin. */
 static BOOL taskbar_display_pending(void)
 {
-    static unsigned long long seen, pending;
+    static unsigned long long seen, pending, notified;
     static ULONGLONG deadline;
     static FILETIME last_geometry;
     static HANDLE manual_layout;
@@ -506,7 +520,6 @@ static BOOL taskbar_display_pending(void)
         old_width > 65535 || old_height > 65535 || width <= 0 || height <= 0 ||
         width > 65535 || height > 65535) return FALSE;
     if (!(tray = FindWindowW(L"Shell_TrayWnd", NULL))) return FALSE;
-    if (output && !GetPropW(tray, WIN4WINE_TASKBAR_ATTACHED)) return FALSE;
     if (pending != number)
     {
         pending = number;
@@ -519,7 +532,8 @@ static BOOL taskbar_display_pending(void)
         seen = number;
         return FALSE;
     }
-    if (number == seen && (!output || !relocate || GetTickCount64() >= deadline)) return FALSE;
+    if (number == seen && (GetTickCount64() >= deadline ||
+                           (windows2000_shell() && (!output || !relocate)))) return FALSE;
     if ((output && !primary_output_ready(output)) ||
         GetSystemMetrics(SM_CXSCREEN) != width || GetSystemMetrics(SM_CYSCREEN) != height ||
         GetSystemMetrics(SM_XVIRTUALSCREEN) != virtual_x || GetSystemMetrics(SM_YVIRTUALSCREEN) != virtual_y)
@@ -528,26 +542,23 @@ static BOOL taskbar_display_pending(void)
         seen = number;
         return FALSE;
     }
-    if (windows2000_shell())
-    {
-        /* A second native configure may arrive just after the primary
-         * changes. Check actual X geometry again on that event, unless
-         * a user began moving or resizing the bar in the meantime. */
-        swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
-        if (!GetFileAttributesExW(path, GetFileExInfoStandard, &geometry))
-            return number != seen && GetTickCount64() < deadline;
-        if (number == seen && !CompareFileTime(&geometry.ftLastWriteTime, &last_geometry)) return FALSE;
-        last_geometry = geometry.ftLastWriteTime;
-        SetRect(&source, old_x - x, old_y - y, old_x - x + old_width, old_y - y + old_height);
-        SetRect(&target, 0, 0, width, height);
-        if (!refit_taskbar(tray, source, target, x, y, relocate, &desired) && GetTickCount64() < deadline)
-            return TRUE;
-    }
-    else
+    if (!windows2000_shell() && notified != number)
     {
         if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) mode.dmBitsPerPel = 32;
         PostMessageW(tray, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(width, height));
+        notified = number;
     }
+    /* Explorer may handle WM_DISPLAYCHANGE before Wine moves its X window,
+     * or keep the old rectangle. Compare the two on the geometry event. */
+    swprintf(path, MAX_PATH + 32, L"%ls\\taskbar.tsv", directory);
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &geometry))
+        return number != seen && GetTickCount64() < deadline;
+    if (number == seen && !CompareFileTime(&geometry.ftLastWriteTime, &last_geometry)) return FALSE;
+    last_geometry = geometry.ftLastWriteTime;
+    SetRect(&source, old_x - x, old_y - y, old_x - x + old_width, old_y - y + old_height);
+    SetRect(&target, 0, 0, width, height);
+    if (!refit_taskbar(tray, source, target, x, y, relocate, &desired) && GetTickCount64() < deadline)
+        return TRUE;
     seen = number;
     return FALSE;
 }

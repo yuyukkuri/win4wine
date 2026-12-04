@@ -40,37 +40,31 @@ int wmain(int argc, WCHAR **argv)
     if (argc != 2) return 1;
     HMODULE module = LoadLibraryW(argv[1]);
     HMODULE sysdm = LoadLibraryExW(L"C:\\win2k\\native\\sysdm.cpl", NULL, LOAD_LIBRARY_AS_DATAFILE);
-    HICON originals[3] = {NULL, sysdm ? LoadImageW(sysdm, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE) : NULL};
-    ExtractIconExW(L"C:\\win2k\\res\\netshell.dll", 0, &originals[2], NULL, 1);
+    HICON originals[2] = {sysdm ? LoadImageW(sysdm, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE) : NULL};
+    ExtractIconExW(L"C:\\win2k\\res\\netshell.dll", 0, &originals[1], NULL, 1);
     applet_proc applet = module ? (applet_proc)GetProcAddress(module, "CPlApplet") : NULL;
-    if (!applet || !applet(NULL, CPL_INIT, 0, 0) || applet(NULL, CPL_GETCOUNT, 0, 0) != 3) return 2;
-    for (int index = 0; index < 3; ++index)
+    if (!applet || !applet(NULL, CPL_INIT, 0, 0) || applet(NULL, CPL_GETCOUNT, 0, 0) != 2) return 2;
+    for (int index = 0; index < 2; ++index)
     {
         CPLINFO static_info = {0};
         applet(NULL, CPL_INQUIRE, index, (LPARAM)&static_info);
-        if ((index ? static_info.idIcon != CPL_DYNAMIC_RES : static_info.idIcon <= 0) ||
-            static_info.idName <= 0 || static_info.idInfo <= 0) return 3;
-        for (int size = 16; !index && size <= 32; size += 16)
-        {
-            HICON icon = LoadImageW(module, MAKEINTRESOURCEW(static_info.idIcon), IMAGE_ICON, size, size, 0);
-            if (!icon) return 4;
-            DestroyIcon(icon);
-        }
+        if (static_info.idIcon != CPL_DYNAMIC_RES || static_info.idName != CPL_DYNAMIC_RES ||
+            static_info.idInfo != CPL_DYNAMIC_RES) return 3;
         struct { NEWCPLINFOA info; DWORD guard; } ansi = {.guard = 0x4a335577};
         NEWCPLINFOW unicode = {.dwSize = sizeof(unicode)};
         applet(NULL, CPL_NEWINQUIRE, index, (LPARAM)&ansi.info);
         applet(NULL, CPL_NEWINQUIRE, index, (LPARAM)&unicode);
         if (ansi.guard != 0x4a335577 || ansi.info.dwSize != sizeof(ansi.info) ||
             !ansi.info.szName[0] || !ansi.info.hIcon || !unicode.szName[0] || !unicode.hIcon) return 5;
-        if (index && (!originals[index] || !same_icon(ansi.info.hIcon, originals[index]) ||
-                       !same_icon(unicode.hIcon, originals[index]))) return 7;
+        if (!originals[index] || !same_icon(ansi.info.hIcon, originals[index]) ||
+                       !same_icon(unicode.hIcon, originals[index])) return 7;
         DestroyIcon(ansi.info.hIcon);
         DestroyIcon(unicode.hIcon);
     }
     applet(NULL, CPL_EXIT, 0, 0);
     puts("Both Control Panel APIs load the original System and Network Connections icons.");
     DestroyIcon(originals[1]);
-    DestroyIcon(originals[2]);
+    DestroyIcon(originals[0]);
     FreeLibrary(sysdm);
     FreeLibrary(module);
     return 0;

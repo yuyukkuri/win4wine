@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Apply win4wine system settings as root, for the settings surfaces.
 
 win4wine's system settings live in root-owned stores (the greeter's
@@ -27,6 +27,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import system_store
 import w2kconfig
 import win4wine_autologin
 
@@ -39,7 +40,6 @@ import win4wine_autologin
 STORES = {
     'win2k-greeter': {
         'path': Path('/etc/win4wine/win2k-greeter.json'),
-        'path_env': 'WIN4WINE_GREETER_CONFIG',
         'keys': {'ctrl_alt_del': bool, 'tagline': (str, list, type(None))},
         'module': w2kconfig,
     },
@@ -105,14 +105,17 @@ def apply_plymouth(values):
     theme = w2kconfig.available_boot_styles().get(values.get('style'))
     if not theme or not program:
         fail('the requested Plymouth theme is not installed', 1)
+    # The utility invokes distro-provided initramfs builders. Give those
+    # children only administrator-controlled executable search paths.
+    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C'}
     try:
-        current = subprocess.check_output([program], text=True).strip()
+        current = subprocess.check_output([program], text=True, env=env).strip()
         if current == theme:
             return
-        result = subprocess.run([program, '-R', theme], check=False)
+        result = subprocess.run([program, '-R', theme], check=False, env=env)
         if result.returncode != 0:
             if current and not current.startswith('-'):
-                subprocess.run([program, current], check=False)
+                subprocess.run([program, current], check=False, env=env)
             fail('could not rebuild the boot image', 1)
     except (OSError, subprocess.SubprocessError) as error:
         fail(str(error), 1)
@@ -128,8 +131,11 @@ def fail(message, code=2):
 
 def main():
     try:
-        request = json.load(sys.stdin)
-    except ValueError as e:
+        payload = sys.stdin.buffer.read(16385)
+        if len(payload) > 16384:
+            fail('request exceeds 16 KiB')
+        request = json.loads(payload)
+    except (ValueError, RecursionError) as e:
         fail(f'bad request: {e}')
     if not isinstance(request, dict):
         fail('request is not an object')
@@ -157,12 +163,11 @@ def main():
         print(json.dumps({'ok': True, 'store': store_name,
                           'applied': values}))
         return
-    path = Path(os.environ.get(store['path_env'], store['path']))
-    if not path.is_file():
-        fail(f'{path} does not exist; the store is created at install '
-             'time, not by a settings change', 1)
+    path = store['path']
     module = store['module']
     try:
+        if not system_store.check_file(path):
+            fail(f'{path} does not exist; install the greeter first', 1)
         module.update(path, values)
     except module.ConfigError as e:
         fail(str(e), 1)

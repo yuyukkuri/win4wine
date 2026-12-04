@@ -1132,14 +1132,16 @@ class Prefix:
             path.unlink(missing_ok=True)
 
     def place_files(self):
-        settings = Path(__file__).resolve().parents[1] / '.local/bridge/win4wine.cpl'
+        bridge = ROOT / '.local/bridge'
+        win2k = self.path / 'drive_c/win2k'
+        settings = bridge / 'win4wine.cpl'
         if settings.is_file():
             self.place(settings, self.system / 'win4wine.cpl')
-        win2k = self.path / 'drive_c/win2k'
-        for name in ('xptray.exe', 'win4wine-taskbar-lock.dll', 'win2k-system.exe'):
-            helper = settings.with_name(name)
-            if helper.is_file():
-                self.place(helper, win2k / name)
+        for name in ('win2k-system.exe', 'xptray.exe', 'win4wine-taskbar-lock.dll'):
+            if (bridge / name).is_file():
+                self.place(bridge / name, win2k / name)
+        if (bridge / 'win2k-control.cpl').is_file():
+            self.place(bridge / 'win2k-control.cpl', self.system / 'win2k-control.cpl')
         rundll = self.system / 'rundll32.exe'
         if rundll.is_file():
             self.place(rundll, win2k / 'win2k-rundll32.exe')

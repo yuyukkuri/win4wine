@@ -154,7 +154,10 @@ class Greeter:
         except Exception:
             traceback.print_exc()
         user = LightDM.UserList.get_instance().get_user_by_name(self.screen.user)
-        session = (user.get_session() if user else None) or self.lightdm.get_default_session_hint()
+        import welcome
+        session = welcome.login_session(user.get_session() if user else None,
+                                        {s.get_key() for s in LightDM.get_sessions()},
+                                        self.lightdm.get_default_session_hint())
         try:
             self.lightdm.start_session_sync(session)
         except GLib.Error as e:
@@ -329,7 +332,7 @@ class Greeter:
 def main():
     try:
         import w7logon
-        cache = Path(os.environ.get('HOME') or '/var/lib/lightdm') / '.local/win4wine/win7-greeter'
+        cache = Path(os.environ.get('HOME') or '/var/lib/lightdm') / '.cache/win7-greeter'
         config, assets = w7logon.setup(cache)
         theme = config.get('cursor_theme', 'win4wine-win7')
         if theme and (Path('/usr/share/icons') / theme / 'cursors/left_ptr').is_file():

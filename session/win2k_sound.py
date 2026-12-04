@@ -168,7 +168,12 @@ def watch_host_shutdown(prepare_shutdown):
     context = GLib.MainContext.new()
     context.push_thread_default()
     try:
-        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except GLib.Error as failure:
+            print(f'Cannot monitor system shutdown: {failure.message}', file=sys.stderr)
+            return
+
         def prepare(_bus, _sender, _path, _interface, _signal, parameters):
             if parameters.unpack() == (True,):
                 prepare_shutdown()

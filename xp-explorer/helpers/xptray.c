@@ -29,6 +29,7 @@
 #define WM_OPEN_CONNECTIONS (WM_APP + 2)
 #define WM_OPEN_WIRELESS (WM_APP + 3)
 #define WM_BROWSER_WINDOWS_CHANGED (WM_APP + 4)
+#define WM_BT_RESULT (WM_APP + 5)
 
 void network_navigation_start(HWND window, UINT open, UINT refresh);
 void network_navigation_refresh(void);
@@ -48,7 +49,7 @@ void network_navigation_stop(void);
 #define CMD_SOUND    101
 #define CMD_NETWORK  102
 #define CMD_POWER    103
-#define CMD_BT_POWER 104
+#define CMD_BT_ITEM 1000
 #define CMD_STATUS   105
 #define CMD_METER    106
 #define CMD_BT_SETTINGS 107
@@ -67,6 +68,7 @@ void network_navigation_stop(void);
 #define WIFI_SETTINGS 603
 #define WIFI_CONNECT 604
 #define WIFI_CLOSE 605
+#define WIFI_RADIO 606
 
 /* XP's NOTIFYICONDATAW (version 3, 956 bytes) in a 32-bit process, wrapped as
  * its tray expects it in WM_COPYDATA. */
@@ -137,6 +139,7 @@ typedef struct
 static NMCONNECTION connections[CONNECTION_LIMIT];
 static unsigned connection_count;
 static int nmcli_checked, nmcli_available;
+static BOOL wifi_radio_enabled;
 static NMWIRELESS wireless_networks[CONNECTION_LIMIT];
 static unsigned wireless_count;
 static ULONGLONG wireless_connect_started, wireless_opened;
@@ -146,8 +149,17 @@ static BOOL wireless_disconnecting;
 
 /* Linux state */
 static int volume = -1, muted;
-static int bluetooth_power = -1;
+typedef struct
+{
+    WCHAR path[128], name[128];
+    BOOL adapter, active;
+} BTITEM;
+
+static BTITEM bt_items[CONNECTION_LIMIT];
+static unsigned bt_count;
+static BOOL bt_busy, bt_menu_open;
 static BOOL win2k;
+static BOOL standalone;
 static int wanted_volume = -1;
 static int battery = -1, charging, on_ac, minutes_left = -1, warned_low;
 /* A network interface's state: the tray's (the interface with the default
@@ -427,7 +439,7 @@ static BOOL spawn(const WCHAR *script, HANDLE unused)
 }
 
 /* Runs SCRIPT and returns what it printed (at most SIZE - 1 bytes). */
-static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
+static BOOL capture_timeout(const WCHAR *script, char *buffer, DWORD size, DWORD timeout)
 {
     WCHAR path[MAX_PATH], done_path[MAX_PATH + 8], unix_path[MAX_PATH], *command;
     HANDLE file;
@@ -450,7 +462,7 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
             ULONGLONG started = GetTickCount64();
             /* Wine cannot wait on the process handle of a native Unix child. */
             while (GetFileAttributesW(done_path) == INVALID_FILE_ATTRIBUTES &&
-                   GetTickCount64() - started < 10000) Sleep(20);
+                   GetTickCount64() - started < timeout) Sleep(20);
             if (GetFileAttributesW(done_path) != INVALID_FILE_ATTRIBUTES)
             {
                 file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -469,15 +481,30 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
     return ok;
 }
 
+static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
+{
+    return capture_timeout(script, buffer, size, 10000);
+}
+
+static BOOL run_helper(const WCHAR *variable, const WCHAR *args, char *output, DWORD size, DWORD timeout)
+{
+    WCHAR helper[MAX_PATH], quoted[4 * MAX_PATH + 4], command[4 * MAX_PATH + 600];
+    DWORD length = GetEnvironmentVariableW(variable, helper, ARRAYSIZE(helper));
+    if (!length || length >= ARRAYSIZE(helper)) return FALSE;
+    shell_quote_w(helper, quoted, ARRAYSIZE(quoted));
+    swprintf(command, ARRAYSIZE(command), L"/usr/bin/python3 %ls %ls", quoted, args);
+    return capture_timeout(command, output, size, timeout) &&
+           (!strcmp(output, "OK\n") || strstr(output, "\nOK\n") != NULL);
+}
+
 static void poll_volume(void)
 {
     char out[1024], *p;
     /* Their warnings (PipeWire's about RTKit) would come before the volume. */
-    if (!capture(L"if command -v wpctl >/dev/null; then wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null; "
-                 L"elif command -v pactl >/dev/null; then "
+    if (!capture(L"export LC_ALL=C; wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || { "
                  L"pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | awk '/Volume/{gsub(\"%\",\"\",$5); "
                  L"printf \"Volume: %.2f\", $5/100; exit}'; "
-                 L"pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -q yes && echo ' [MUTED]'; fi",
+                 L"pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -q yes && echo ' [MUTED]'; }",
                  out, sizeof(out)) || !(p = strstr(out, "Volume:")))
     {
         volume = -1;
@@ -611,7 +638,7 @@ static void poll_interface(NETSTATE *state, const char *route, BOOL detail)
         WCHAR script[256], name[80];
         shell_quote_w(state->name, name, ARRAYSIZE(name));
         swprintf(script, ARRAYSIZE(script),
-                 L"nmcli -t -f ACTIVE,SSID,SIGNAL,RATE dev wifi list --rescan no ifname %ls 2>/dev/null | grep '^yes:'", name);
+                 L"LC_ALL=C nmcli -t -f ACTIVE,SSID,SIGNAL,RATE dev wifi list --rescan no ifname %ls 2>/dev/null | grep '^yes:'", name);
         if (capture(script, text, sizeof(text)) && !strncmp(text, "yes:", 4))
         {
             char ssid[128], *out = ssid, *p = text + 4;
@@ -970,6 +997,66 @@ static void show_network(void)
     set_icon(ID_NETWORK, TRUE, xp_icon(index), tip, balloon ? title : NULL, balloon ? info : NULL, NIIF_INFO);
 }
 
+static void poll_bluetooth(void)
+{
+    char output[32768], *context, *line;
+    BOOL present = FALSE, powered = FALSE;
+    bt_count = 0;
+    if (run_helper(L"WIN4WINE_BLUETOOTH_SCRIPT", L"snapshot", output, sizeof(output), 3000))
+    {
+        for (line = strtok_s(output, "\n", &context); line && bt_count < CONNECTION_LIMIT;
+             line = strtok_s(NULL, "\n", &context))
+        {
+            char kind[8], path[128];
+            int active, offset = 0;
+            if (sscanf(line, "%7[^\t]\t%127[/a-zA-Z0-9_]\t%d\t%n", kind, path, &active, &offset) != 3 ||
+                !offset || (strcmp(kind, "adapter") && strcmp(kind, "device"))) continue;
+            BTITEM *item = &bt_items[bt_count++];
+            item->adapter = !strcmp(kind, "adapter");
+            item->active = active != 0;
+            MultiByteToWideChar(CP_UTF8, 0, path, -1, item->path, ARRAYSIZE(item->path));
+            WCHAR name[512];
+            if (MultiByteToWideChar(CP_UTF8, 0, line + offset, -1, name, ARRAYSIZE(name)))
+                lstrcpynW(item->name, name, ARRAYSIZE(item->name));
+            else lstrcpynW(item->name, item->path, ARRAYSIZE(item->name));
+            if (item->adapter) { present = TRUE; powered |= item->active; }
+        }
+    }
+    set_icon(ID_BLUETOOTH, present, present ? xp_icon(13) : NULL,
+             powered ? L"Bluetooth" : own_text(L"Bluetooth is off", L"Bluetooth はオフです"), NULL, NULL, 0);
+}
+
+static DWORD WINAPI bluetooth_worker(void *argument)
+{
+    WCHAR *args = argument;
+    char output[1024];
+    BOOL settings = !wcscmp(args, L"settings");
+    BOOL ok = run_helper(L"WIN4WINE_BLUETOOTH_SCRIPT", args, output, sizeof(output), 35000);
+    free(args);
+    PostMessageW(window, WM_BT_RESULT, ok, settings);
+    return 0;
+}
+
+static void bluetooth_action(const WCHAR *action, const WCHAR *path)
+{
+    if (bt_busy) return;
+    WCHAR args[160];
+    if (*path) swprintf(args, ARRAYSIZE(args), L"%ls %ls", action, path);
+    else lstrcpynW(args, action, ARRAYSIZE(args));
+    WCHAR *copy = _wcsdup(args);
+    HANDLE worker = copy ? CreateThread(NULL, 0, bluetooth_worker, copy, 0, NULL) : NULL;
+    if (worker)
+    {
+        bt_busy = TRUE;
+        CloseHandle(worker);
+    }
+    else
+    {
+        free(copy);
+        PostMessageW(window, WM_BT_RESULT, FALSE, 0);
+    }
+}
+
 static void poll(void)
 {
     static int last_up = -2;
@@ -985,18 +1072,7 @@ static void poll(void)
         poll_volume();
         show_volume();
     }
-    if (win2k && tick % 4 == 0)
-    {
-        char status[1024];
-        bluetooth_power = -1;
-        if (exists(L"Z:\\sys\\class\\bluetooth") &&
-            capture(L"LC_ALL=C bluetoothctl show 2>/dev/null", status, sizeof(status)) &&
-            strstr(status, "Controller "))
-            bluetooth_power = strstr(status, "Powered: yes") != NULL;
-        set_icon(ID_BLUETOOTH, bluetooth_power >= 0, bluetooth_power >= 0 ? xp_icon(13) : NULL,
-                 bluetooth_power > 0 ? L"Bluetooth" : own_text(L"Bluetooth is off", L"Bluetooth はオフです"),
-                 NULL, NULL, 0);
-    }
+    if (win2k && !bt_menu_open && tick % 10 == 0) poll_bluetooth();
     tick++;
 }
 
@@ -1028,8 +1104,8 @@ static HMODULE xp_module(const WCHAR *file)
 static void set_volume(int value)
 {
     WCHAR script[256];
-    swprintf(script, 256, L"if command -v wpctl >/dev/null; then wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%%; "
-             L"else pactl set-sink-volume @DEFAULT_SINK@ %d%%; fi", value, value);
+    swprintf(script, 256, L"wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% 2>/dev/null || "
+             L"pactl set-sink-volume @DEFAULT_SINK@ %d%%", value, value);
     spawn(script, NULL);
     volume = value;
 }
@@ -1037,8 +1113,8 @@ static void set_volume(int value)
 static void set_mute(int value)
 {
     WCHAR script[256];
-    swprintf(script, 256, L"if command -v wpctl >/dev/null; then wpctl set-mute @DEFAULT_AUDIO_SINK@ %d; "
-             L"else pactl set-sink-mute @DEFAULT_SINK@ %d; fi", value, value);
+    swprintf(script, 256, L"wpctl set-mute @DEFAULT_AUDIO_SINK@ %d 2>/dev/null || "
+             L"pactl set-sink-mute @DEFAULT_SINK@ %d", value, value);
     spawn(script, NULL);
     muted = value;
     show_volume();
@@ -1307,7 +1383,7 @@ static void net_status_update(void)
     SetDlgItemTextW(net_general, 1009, text);
     ShowWindow(GetDlgItem(net_general, 1043), sheet.wireless ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(net_general, 1044), sheet.wireless ? SW_SHOW : SW_HIDE);
-    if (sheet.wireless && (old = (HBITMAP)SendDlgItemMessageW(net_general, 1044, STM_SETIMAGE, IMAGE_BITMAP,
+    if (sheet.wireless && GetDlgItem(net_general, 1044) && (old = (HBITMAP)SendDlgItemMessageW(net_general, 1044, STM_SETIMAGE, IMAGE_BITMAP,
                                                           (LPARAM)signal_bitmap(sheet.up > 0 ? sheet.signal : 0))))
         DeleteObject(old);
     swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\net\\%ls\\statistics", sheet.name);
@@ -1375,17 +1451,27 @@ static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wpara
         }
         /* The signal bars go on the Signal Strength row, in the value column;
          * the Errors row is XP's for dial-up connections only. */
-        GetWindowRect(GetDlgItem(dialog, 1043), &label);
-        GetWindowRect(GetDlgItem(dialog, 1007), &value);
-        MapWindowPoints(NULL, dialog, (POINT *)&label, 2);
-        MapWindowPoints(NULL, dialog, (POINT *)&value, 2);
-        SetWindowPos(GetDlgItem(dialog, 1044), NULL, value.left, label.top, 26, 13, SWP_NOZORDER);
+        if (GetDlgItem(dialog, 1044) && GetWindowRect(GetDlgItem(dialog, 1043), &label) &&
+            GetWindowRect(GetDlgItem(dialog, 1007), &value))
+        {
+            MapWindowPoints(NULL, dialog, (POINT *)&label, 2);
+            MapWindowPoints(NULL, dialog, (POINT *)&value, 2);
+            SetWindowPos(GetDlgItem(dialog, 1044), NULL, value.left, label.top, 26, 13, SWP_NOZORDER);
+        }
+        if (standalone) SetTimer(dialog, TIMER_POLL, 1000, NULL);
         ShowWindow(GetDlgItem(dialog, 1027), SW_HIDE);
         ShowWindow(GetDlgItem(dialog, 1012), SW_HIDE);
         ShowWindow(GetDlgItem(dialog, 1013), SW_HIDE);
         net_status_update();
         return TRUE;
     }
+    case WM_TIMER:
+        if (wparam == TIMER_POLL)
+        {
+            poll_network(FALSE);
+            net_status_update();
+        }
+        return TRUE;
     case WM_COMMAND:
         if (LOWORD(wparam) == 1026) run_settings(CMD_NETWORK_SETTINGS);
         else if (LOWORD(wparam) == 1025)
@@ -1399,6 +1485,10 @@ static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wpara
         }
         return TRUE;
     case WM_DESTROY:
+        {
+            HBITMAP bars = (HBITMAP)SendDlgItemMessageW(dialog, 1044, STM_SETIMAGE, IMAGE_BITMAP, 0);
+            if (bars) DeleteObject(bars);
+        }
         net_general = NULL;
         return TRUE;
     }
@@ -1475,7 +1565,7 @@ static INT_PTR CALLBACK net_support_proc(HWND dialog, UINT message, WPARAM wpara
             spawn(script, NULL);
         }
         else if (LOWORD(wparam) == 1062)
-            DialogBoxParamW(xp_module(L"netshell.dll"), MAKEINTRESOURCEW(1807), dialog, net_details_proc, (LPARAM)dialog);
+            DialogBoxParamW((HMODULE)GetWindowLongPtrW(dialog, GWLP_HINSTANCE), MAKEINTRESOURCEW(1807), dialog, net_details_proc, (LPARAM)dialog);
         return TRUE;
     case WM_DESTROY:
         net_support = NULL;
@@ -1532,6 +1622,11 @@ static void show_network_status(const WCHAR *device, const WCHAR *label)
     pages[0].pfnDlgProc = net_general_proc;
     pages[1].pszTemplate = MAKEINTRESOURCEW(1806);
     pages[1].pfnDlgProc = net_support_proc;
+    /* Win2k's media has the General page. The Support page arrived in XP. */
+    HMODULE support = netshell;
+    if (win2k && !FindResourceW(support, MAKEINTRESOURCEW(1806), (LPCWSTR)RT_DIALOG))
+        support = tray_module(L"netshell.dll", FALSE);
+    pages[1].hInstance = support;
     if (label && label[0]) lstrcpynW(name, label, ARRAYSIZE(name));
     else if (sheet.wireless) xp_text(L"xpsp2res.dll", 16022, L"Wireless Network Connection", name, ARRAYSIZE(name));
     else xp_text(L"netshell.dll", 1811, L"Local Area Connection", name, ARRAYSIZE(name));
@@ -1540,9 +1635,10 @@ static void show_network_status(const WCHAR *device, const WCHAR *label)
     header.dwFlags = PSH_PROPSHEETPAGE | PSH_MODELESS | PSH_NOAPPLYNOW | PSH_NOCONTEXTHELP;
     header.hInstance = netshell;
     header.pszCaption = title;
-    header.nPages = 2;
+    header.nPages = support && FindResourceW(support, MAKEINTRESOURCEW(1806), (LPCWSTR)RT_DIALOG) ? 2 : 1;
     header.ppsp = pages;
-    net_sheet = (HWND)PropertySheetW(&header);
+    INT_PTR result = PropertySheetW(&header);
+    net_sheet = result == -1 ? NULL : (HWND)result;
     if (net_sheet)
     {
         /* XP's status sheet has a single Close button. */
@@ -1663,7 +1759,7 @@ static void connections_refresh(void)
         return;
     }
     active_output[0] = 0;
-    capture(L"nmcli -t -g UUID connection show --active 2>/dev/null", active_output, sizeof(active_output));
+    capture(L"LC_ALL=C nmcli -t -g UUID connection show --active 2>/dev/null", active_output, sizeof(active_output));
     for (line = strtok_s(active_output, "\r\n", &context); line && active_count < CONNECTION_LIMIT;
          line = strtok_s(NULL, "\r\n", &context))
     {
@@ -1671,7 +1767,7 @@ static void connections_refresh(void)
         active[active_count][sizeof(active[active_count]) - 1] = 0;
         active_count++;
     }
-    if (!capture(L"nmcli -t --escape yes -f NAME,UUID,TYPE,DEVICE connection show 2>/dev/null", output, sizeof(output)))
+    if (!capture(L"LC_ALL=C nmcli -t --escape yes -f NAME,UUID,TYPE,DEVICE connection show 2>/dev/null || echo ERROR", output, sizeof(output)) || !strcmp(output, "ERROR\n"))
     {
         ListView_DeleteAllItems(connections_list);
         SetWindowTextW(connections_hint, nmcli_missing());
@@ -1853,6 +1949,7 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
         if (connection_images) ImageList_Destroy(connection_images);
         connection_images = NULL;
         connections_window = connections_list = connections_hint = connections_connect = NULL;
+        if (standalone && !wireless_window && !net_sheet) PostQuitMessage(0);
         connection_count = 0;
         return 0;
     }
@@ -1913,7 +2010,8 @@ static void wireless_layout(HWND hwnd, int width, int height)
 {
     if (win2k)
     {
-        MoveWindow(GetDlgItem(hwnd, 610), 12, 13, width - 24, 21, TRUE);
+        MoveWindow(GetDlgItem(hwnd, 610), 12, 13, width - 160, 21, TRUE);
+        MoveWindow(GetDlgItem(hwnd, WIFI_RADIO), width - 145, 10, 133, 23, TRUE);
         MoveWindow(wireless_list, 12, 39, width - 24, height - 101, TRUE);
         MoveWindow(wireless_hint, 12, height - 58, width - 24, 19, TRUE);
         MoveWindow(GetDlgItem(hwnd, WIFI_REFRESH), 12, height - 32, 93, 24, TRUE);
@@ -1989,6 +2087,26 @@ static BOOL wireless_refresh(void)
         char path[256];
         nmcli_available = capture(L"command -v nmcli 2>/dev/null", path, sizeof(path)) && *path;
         nmcli_checked = 1;
+    }
+    if (win2k)
+    {
+        HWND radio = GetDlgItem(GetParent(wireless_list), WIFI_RADIO);
+        char state[64] = "";
+        if (nmcli_available)
+            capture(L"LC_ALL=C nmcli -t -f WIFI,WIFI-HW general 2>/dev/null", state, sizeof(state));
+        BOOL hardware = strstr(state, ":enabled") != NULL;
+        wifi_radio_enabled = !strncmp(state, "enabled:", 8);
+        EnableWindow(radio, hardware && !wireless_connect_started);
+        SendMessageW(radio, BM_SETCHECK, wifi_radio_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+        if (!wifi_radio_enabled || !hardware)
+        {
+            SendMessageW(wireless_list, LB_RESETCONTENT, 0, 0);
+            SetWindowTextW(wireless_hint, !state[0] ? nmcli_missing() : !hardware ?
+                own_text(L"The wireless hardware is unavailable.", L"無線デバイスを利用できません。") :
+                own_text(L"Wi-Fi is off.", L"Wi-Fi はオフです。"));
+            wireless_update_button();
+            return state[0] != 0;
+        }
     }
     if (!nmcli_available ||
         !capture(L"LC_ALL=C.UTF-8 nmcli -t --escape yes -f SSID,BSSID,SIGNAL,SECURITY,IN-USE,DEVICE "
@@ -2176,16 +2294,25 @@ static BOOL write_key_file(const WCHAR *key, WCHAR *file, WCHAR *unix_file)
 }
 
 /* Whether NetworkManager has a saved profile for SSID (with its key). */
-static BOOL wireless_known(const WCHAR *ssid)
+static BOOL wireless_profile(const WCHAR *ssid, WCHAR *uuid, int capacity)
 {
     char output[4096], wanted[512], *context, *line;
-    if (!capture(L"for u in $(nmcli -t -g UUID,TYPE connection show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); "
-                 L"do nmcli --escape no -g 802-11-wireless.ssid connection show uuid \"$u\" 2>/dev/null; done",
-                 output, sizeof(output)))
+    if (!capture(L"export LC_ALL=C; for u in $(nmcli -t -f UUID,TYPE connection show 2>/dev/null | "
+                 L"sed -n -E 's/:(802-11-wireless|wifi)$//p'); do "
+                 L"s=$(nmcli --escape no -g 802-11-wireless.ssid connection show uuid \"$u\" 2>/dev/null) && "
+                 L"printf '%s:%s\\n' \"$u\" \"$s\"; done", output, sizeof(output)))
         return FALSE;
-    WideCharToMultiByte(CP_UTF8, 0, ssid, -1, wanted, sizeof(wanted), NULL, NULL);
+    if (!WideCharToMultiByte(CP_UTF8, 0, ssid, -1, wanted, sizeof(wanted), NULL, NULL)) return FALSE;
     for (line = strtok_s(output, "\r\n", &context); line; line = strtok_s(NULL, "\r\n", &context))
-        if (!strcmp(line, wanted)) return TRUE;
+    {
+        char *separator = strchr(line, ':');
+        if (separator && separator - line == 36 && !strcmp(separator + 1, wanted))
+        {
+            *separator = 0;
+            if (strspn(line, "0123456789abcdefABCDEF-") == 36)
+                return MultiByteToWideChar(CP_UTF8, 0, line, -1, uuid, capacity) != 0;
+        }
+    }
     return FALSE;
 }
 
@@ -2195,6 +2322,7 @@ static void wireless_connect_selected(void)
     NMWIRELESS saved;
     const NMWIRELESS *network = &saved;
     WCHAR ssid[512], bssid[128], device[192], script[1952], key[128] = {0}, text[512], title[128];
+    WCHAR profile[40];
     BOOL started;
     if (!chosen || wireless_connect_started) return;
     saved = *chosen;
@@ -2216,10 +2344,15 @@ static void wireless_connect_selected(void)
         swprintf(script, ARRAYSIZE(script), L"nmcli device disconnect %ls >/dev/null 2>&1", device);
         started = spawn(script, NULL);
     }
-    else if (!network->secured || wireless_known(network->ssid))
+    else if (wireless_profile(network->ssid, profile, ARRAYSIZE(profile)))
     {
-        swprintf(script, ARRAYSIZE(script), L"nmcli --wait 20 device wifi connect %ls bssid %ls ifname %ls >/dev/null 2>&1",
-                 ssid, bssid, device);
+        swprintf(script, ARRAYSIZE(script), L"nmcli --wait 20 connection up uuid %ls ifname %ls ap %ls", profile, device, bssid);
+        started = spawn(script, NULL);
+    }
+    else if (!network->secured || wcsstr(network->security, L"OWE"))
+    {
+        swprintf(script, ARRAYSIZE(script), L"nmcli --wait 20 device wifi connect %ls ifname %ls >/dev/null 2>&1",
+                 bssid, device);
         started = spawn(script, NULL);
     }
     else if (wcsstr(network->security, L"802.1X"))
@@ -2465,6 +2598,9 @@ static void wireless_classic_controls(HWND hwnd)
     HWND label = CreateWindowW(L"STATIC",
         own_text(L"Select a wireless &network to connect to:", L"接続するネットワークを選択してください(&N):"),
         WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 1, 1, hwnd, (HMENU)610, instance, NULL);
+    HWND radio = CreateWindowW(L"BUTTON", own_text(L"Wi-Fi &enabled", L"Wi-Fi を有効にする(&E)"),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX, 0, 0, 1, 1, hwnd, (HMENU)WIFI_RADIO, instance, NULL);
+    SendMessageW(radio, WM_SETFONT, (WPARAM)font, TRUE);
     wireless_list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
         0, 0, 1, 1, hwnd, (HMENU)WIFI_LIST, instance, NULL);
@@ -2602,6 +2738,19 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             if (HIWORD(wparam) == LBN_DBLCLK) wireless_connect_selected();
             else if (HIWORD(wparam) == LBN_SELCHANGE) wireless_update_button();
             return 0;
+        case WIFI_RADIO:
+        {
+            char result[32];
+            BOOL ok = capture(wifi_radio_enabled ?
+                L"nmcli --wait 2 radio wifi off >/dev/null 2>&1 && echo OK" :
+                L"nmcli --wait 2 radio wifi on >/dev/null 2>&1 && echo OK", result, sizeof(result)) &&
+                !strcmp(result, "OK\n");
+            wireless_refresh();
+            if (!ok) SetWindowTextW(wireless_hint, own_text(L"Could not change the Wi-Fi radio.",
+                                                            L"Wi-Fi の有効・無効を変更できませんでした。"));
+            SetTimer(hwnd, TIMER_WIRELESS, 2000, NULL);
+            return 0;
+        }
         case WIFI_CONNECT: wireless_connect_selected(); return 0;
         case WIFI_REFRESH:
             spawn(L"nmcli device wifi rescan >/dev/null 2>&1", NULL);
@@ -2637,6 +2786,7 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         if (wireless_text_font) DeleteObject(wireless_text_font);
         wireless_text_font = NULL;
         wireless_window = wireless_list = wireless_hint = wireless_connect_button = NULL;
+        if (standalone && !connections_window && !net_sheet) PostQuitMessage(0);
         wireless_count = 0;
         wireless_connect_started = 0;
         return 0;
@@ -2676,19 +2826,14 @@ typedef struct
 {
     unsigned id;
     int level, mute;
+    char port[512];
 } AUDIOCONTROL;
 
 static AUDIOCONTROL audio_sinks[CONNECTION_LIMIT], audio_apps[CONNECTION_LIMIT];
 
 static BOOL audio_run(const WCHAR *args, char *output, DWORD size)
 {
-    WCHAR helper[MAX_PATH], quoted[4 * MAX_PATH + 4], command[4 * MAX_PATH + 135];
-    DWORD length = GetEnvironmentVariableW(L"WIN4WINE_AUDIO_SCRIPT", helper, ARRAYSIZE(helper));
-    if (!length || length >= ARRAYSIZE(helper)) return FALSE;
-    shell_quote_w(helper, quoted, ARRAYSIZE(quoted));
-    swprintf(command, ARRAYSIZE(command), L"python3 %ls %ls", quoted, args);
-    return capture(command, output, size) &&
-           (!strcmp(output, "OK\n") || strstr(output, "\nOK\n") != NULL);
+    return run_helper(L"WIN4WINE_AUDIO_SCRIPT", args, output, size, 10000);
 }
 
 static AUDIOCONTROL *audio_choice(HWND dialog, BOOL master)
@@ -2728,14 +2873,14 @@ static void audio_refresh(HWND dialog)
     SendMessageW(apps, CB_RESETCONTENT, 0, 0);
     for (line = ok ? strtok_s(output, "\n", &context) : NULL; line; line = strtok_s(NULL, "\n", &context))
     {
-        char kind[16];
+        char kind[16], port[512];
         int label_offset = 0;
         unsigned id, i;
         int level, mute;
         BOOL app;
         WCHAR label[256];
         LRESULT row;
-        if (sscanf(line, "%15[^\t]\t%u\t%d\t%d\t%n", kind, &id, &level, &mute, &label_offset) != 4 ||
+        if (sscanf(line, "%15[^\t]\t%u\t%d\t%d\t%511[-0123456789abcdef]\t%n", kind, &id, &level, &mute, port, &label_offset) != 5 ||
             !label_offset) continue;
         app = !strcmp(kind, "application");
         if (!app && strcmp(kind, "sink") && strcmp(kind, "default")) continue;
@@ -2747,12 +2892,14 @@ static void audio_refresh(HWND dialog)
         SendMessageW(app ? apps : sinks, CB_SETITEMDATA, row, i);
         if (app)
         {
-            audio_apps[app_count++] = (AUDIOCONTROL){id, level, mute};
+            audio_apps[app_count++] = (AUDIOCONTROL){.id = id, .level = level, .mute = mute};
             if (id == previous_app) selected_app = (int)row;
         }
         else
         {
-            audio_sinks[sink_count++] = (AUDIOCONTROL){id, level, mute};
+            audio_sinks[i] = (AUDIOCONTROL){.id = id, .level = level, .mute = mute};
+            strcpy(audio_sinks[i].port, port);
+            sink_count++;
             if (!strcmp(kind, "default")) selected_sink = (int)row;
         }
     }
@@ -2774,11 +2921,11 @@ static void audio_refresh(HWND dialog)
 static void audio_apply(HWND dialog, BOOL master, BOOL change_mute, BOOL change_output)
 {
     AUDIOCONTROL *control = audio_choice(dialog, master);
-    WCHAR args[112];
+    WCHAR args[560];
     char output[512];
     int value;
     if (!control) return;
-    if (change_output) swprintf(args, ARRAYSIZE(args), L"output %u", control->id);
+    if (change_output) swprintf(args, ARRAYSIZE(args), L"output %u %hs", control->id, control->port);
     else
     {
         value = change_mute ? (int)IsDlgButtonChecked(dialog, master ? IDC_AUDIO_MASTER_MUTE : IDC_AUDIO_APP_MUTE)
@@ -2902,11 +3049,7 @@ static void run_settings(UINT command)
               NULL);
         break;
     case CMD_BT_SETTINGS:
-        spawn(L"command -v blueman-manager >/dev/null && exec blueman-manager; "
-              L"kcmshell6 kcm_bluetooth 2>/dev/null || gnome-control-center bluetooth", NULL);
-        break;
-    case CMD_BT_POWER:
-        spawn(bluetooth_power > 0 ? L"bluetoothctl power off" : L"bluetoothctl power on", NULL);
+        bluetooth_action(L"settings", L"");
         break;
     }
 }
@@ -2945,10 +3088,26 @@ static void context_menu(UINT id)
     }
     else if (id == ID_BLUETOOTH)
     {
+        bt_menu_open = TRUE;
+        poll_bluetooth();
         AppendMenuW(menu, MF_STRING, CMD_BT_SETTINGS, own_text(L"Bluetooth settings", L"Bluetooth の設定"));
-        AppendMenuW(menu, MF_STRING, CMD_BT_POWER, bluetooth_power > 0
-                    ? own_text(L"Turn off Bluetooth", L"Bluetooth をオフにする")
-                    : own_text(L"Turn on Bluetooth", L"Bluetooth をオンにする"));
+        for (unsigned i = 0; i < bt_count; i++)
+        {
+            const BTITEM *item = &bt_items[i];
+            const WCHAR *action = item->adapter ?
+                (item->active ? own_text(L"Turn off", L"オフにする") : own_text(L"Turn on", L"オンにする")) :
+                (item->active ? own_text(L"Disconnect", L"切断") : own_text(L"Connect", L"接続"));
+            WCHAR label[320], name[256];
+            unsigned n = 0;
+            for (const WCHAR *p = item->name; *p; p++)
+            {
+                if (*p == L'&') name[n++] = L'&';
+                name[n++] = *p;
+            }
+            name[n] = 0;
+            swprintf(label, ARRAYSIZE(label), L"%ls — %ls", name, action);
+            AppendMenuW(menu, MF_STRING | (bt_busy ? MF_GRAYED : 0), CMD_BT_ITEM + i, label);
+        }
         SetMenuDefaultItem(menu, CMD_BT_SETTINGS, FALSE);
     }
     else
@@ -2964,6 +3123,17 @@ static void context_menu(UINT id)
     command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, NULL);
     PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (id == ID_BLUETOOTH)
+    {
+        bt_menu_open = FALSE;
+        if (command >= CMD_BT_ITEM && command - CMD_BT_ITEM < bt_count)
+        {
+            const BTITEM *item = &bt_items[command - CMD_BT_ITEM];
+            bluetooth_action(item->adapter ? (item->active ? L"off" : L"on") :
+                             (item->active ? L"disconnect" : L"connect"), item->path);
+            return;
+        }
+    }
     if (command == CMD_STATUS) show_network_status(net.up >= 0 ? net.name : NULL, NULL);
     else if (command == CMD_METER) show_power_meter();
     else if (command == CMD_CONNECTIONS) show_network_connections();
@@ -2973,14 +3143,28 @@ static void context_menu(UINT id)
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (message == WM_BT_RESULT)
+    {
+        bt_busy = FALSE;
+        if (!bt_menu_open) poll_bluetooth();
+        if (!wparam) MessageBoxW(NULL, lparam ?
+            own_text(L"Install a Bluetooth settings application such as Blueman to pair devices.",
+                     L"ペアリングには Blueman などの Bluetooth 設定アプリが必要です。") :
+            own_text(L"The Bluetooth operation failed. Check the device and adapter.",
+                     L"Bluetooth の操作に失敗しました。デバイスとアダプターを確認してください。"),
+            L"Bluetooth", MB_OK | MB_ICONEXCLAMATION);
+        return 0;
+    }
     if (message == WM_OPEN_WIRELESS)
     {
         show_wireless_networks();
+        if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
         return 0;
     }
     if (message == WM_OPEN_CONNECTIONS)
     {
         show_network_connections();
+        if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
         return 0;
     }
     if (message == WM_BROWSER_WINDOWS_CHANGED)
@@ -2988,7 +3172,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         network_navigation_refresh();
         return 0;
     }
-    if (message == taskbar_created && taskbar_created)
+    if (!standalone && message == taskbar_created && taskbar_created)
     {
         add_all();
         return 0;
@@ -3095,19 +3279,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
                                   .hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1), .lpszClassName = L"SystemTray_Main"};
         RegisterClassW(&dialog_class);
     }
+    WCHAR extensions[2];
+    standalone = win2k && !(GetEnvironmentVariableW(L"WIN4WINE_TRAY_EXTENSIONS", extensions,
+                                                    ARRAYSIZE(extensions)) == 1 && extensions[0] == L'1');
+    if (standalone && !open_connections && !open_wireless) return 0;
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     window = CreateWindowW(L"XPTrayHelper", L"XP notification icons", WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window) return 1;
-    if (win2k && GetFileAttributesW(L"C:\\win2k\\.webview-installed") != INVALID_FILE_ATTRIBUTES)
+    if (win2k && !standalone && GetFileAttributesW(L"C:\\win2k\\.webview-installed") != INVALID_FILE_ATTRIBUTES)
         network_navigation_start(window, WM_OPEN_CONNECTIONS, WM_BROWSER_WINDOWS_CHANGED);
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
-    if (find_tray())
+    if (!standalone && find_tray())
     {
         add_all();
         SetTimer(window, TIMER_POLL, 1000, NULL);
     }
-    else SetTimer(window, TIMER_FIND, 500, NULL);
+    else if (!standalone) SetTimer(window, TIMER_FIND, 500, NULL);
     while (GetMessageW(&message, NULL, 0, 0))
     {
         if (net_sheet && PropSheet_IsDialogMessage(net_sheet, &message))
@@ -3117,6 +3305,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
                 DestroyWindow(net_sheet);
                 net_sheet = NULL;
                 sheet.name[0] = 0;
+                if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
             }
             continue;
         }

@@ -1,0 +1,72 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: read the default input layout from the user's preload list
+
+Purpose: Report the selected keyboard or IME layout before a thread explicitly
+selects one.
+Windows behavior: The first Preload KLID determines the default HKL, including the
+high word for IME layouts.
+Wine before: Wine synthesized both halves from the locale and lost the configured
+layout ID.
+Change: Read Preload entry 1 and resolve its layout ID, retaining the locale
+fallback.
+Scope: Default keyboard layout lookup.
+---
+ dlls/win32u/input.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index e4741c9..df24aae 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1009,6 +1009,7 @@ static UINT get_preload_layouts( HKL *layouts, UINT size )
+ static HKL get_locale_kbd_layout(void)
+ {
+     LCID layout;
++    HKEY hkey;
+     HKL preload;
+ 
+     /* The XP shell's first input language. */
+@@ -1027,6 +1028,43 @@ static HKL get_locale_kbd_layout(void)
+ 
+     NtQueryDefaultLocale( TRUE, &layout );
+     layout = MAKELONG( layout, layout );
++
++    /* The session's default layout is the first entry of the user's
++     * Preload list, composed the way LoadKeyboardLayout composes an
++     * HKL from a KLID. */
++    if ((hkey = reg_open_hkcu_key( "Keyboard Layout\\Preload" )))
++    {
++        char buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 32 * sizeof(WCHAR)];
++        KEY_VALUE_PARTIAL_INFORMATION *value = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++
++        if (query_reg_ascii_value( hkey, "1", value, sizeof(buffer) ) && value->Type == REG_SZ)
++        {
++            WCHAR klid[16];
++            DWORD tmp, id;
++            HKEY hkey_layouts, subkey;
++
++            lstrcpynW( klid, (const WCHAR *)value->Data, ARRAY_SIZE( klid ) );
++            tmp = wcstoul( klid, NULL, 16 );
++            if (tmp)
++            {
++                id = HIWORD( tmp ) ? HIWORD( tmp ) : LOWORD( tmp );
++                if ((hkey_layouts = reg_open_key( NULL, keyboard_layouts_keyW,
++                                                  sizeof(keyboard_layouts_keyW) )))
++                {
++                    if ((subkey = reg_open_key( hkey_layouts, klid, lstrlenW( klid ) * sizeof(WCHAR) )))
++                    {
++                        if (query_reg_ascii_value( subkey, "Layout Id", value, sizeof(buffer) ) &&
++                            value->Type == REG_SZ)
++                            id = 0xf000 | (wcstoul( (const WCHAR *)value->Data, NULL, 16 ) & 0xfff);
++                        NtClose( subkey );
++                    }
++                    NtClose( hkey_layouts );
++                }
++                layout = MAKELONG( LOWORD( tmp ), id );
++            }
++        }
++        NtClose( hkey );
++    }
+     return ULongToHandle( layout );
+ }
+ 

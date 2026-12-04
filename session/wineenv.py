@@ -34,6 +34,14 @@ def config_dir():
     return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'win4wine'
 
 
+def dll_overrides(prefix, shell):
+    disabled = 'mscoree,mshtml'
+    if shell['name'] == 'win2k':
+        folder = prefix / 'drive_c/win2k'
+        if (folder / '.webview-installed').is_file() and not (folder / '.webview-pending').is_file():
+            disabled = 'mscoree'
+    return f'explorer=b;{shell["module"]}=n;{disabled}=;uxtheme=b'
+
 def cursor_paths(env):
     home = Path(env.get('HOME') or Path.home())
     data = Path(env.get('XDG_DATA_HOME') or home / '.local/share')
@@ -54,15 +62,6 @@ def cursor_theme(env, config, shell):
         if any((p / name / 'index.theme').is_file() or (p / name / 'cursors/left_ptr').is_file() for p in paths):
             return name
     return None
-
-
-def dll_overrides(prefix, shell):
-    disabled = 'mscoree,mshtml'
-    if shell['name'] == 'win2k':
-        folder = prefix / 'drive_c/win2k'
-        if (folder / '.webview-installed').is_file() and not (folder / '.webview-pending').is_file():
-            disabled = 'mscoree'
-    return f'explorer=b;{shell["module"]}=n;{disabled}=;uxtheme=b'
 
 
 def environment(base, config, shell):
@@ -89,8 +88,17 @@ def environment(base, config, shell):
         # with Windows 7's shell the XP shell's taskbar replacements are
         # left out and the Windows 7 changes apply (patches 0120 to 0137).
         env['WIN4WINE_SHELL'] = shell['name']
-    if shell['name'] == 'win2k' and config.get('input_method') == 'fcitx5':
-        env['WIN4WINE_FCITX_IME'] = '1'
+    if shell['name'] == 'win2k':
+        env['WIN4WINE_TRAY_EXTENSIONS'] = '1' if config.get('win2k_tray', True) else '0'
+        helpers = Path(__file__).resolve().parents[1] / 'xp-explorer/helpers'
+        env['WIN4WINE_AUDIO_SCRIPT'] = str(helpers / 'audio.py')
+        env['WIN4WINE_BLUETOOTH_SCRIPT'] = str(helpers / 'bluetooth.py')
+        if config.get('input_method') == 'fcitx5':
+            env['WIN4WINE_FCITX_IME'] = '1'
+    else:
+        env.pop('WIN4WINE_TRAY_EXTENSIONS', None)
+        env.pop('WIN4WINE_AUDIO_SCRIPT', None)
+        env.pop('WIN4WINE_BLUETOOTH_SCRIPT', None)
     # The prefix decides its architecture; the recovery prefix takes Wine's default.
     env.pop('WINEARCH', None)
     # "wine" in the session's prefix must be this Wine, not another one in

@@ -15,13 +15,8 @@
 #define IDC_NOTE 1012
 
 #define IDI_W4W_SETTINGS 201
-#define IDI_W4W_NETWORK 203
 #define IDS_SETTINGS 211
-#define IDS_SYSTEM 212
-#define IDS_NETWORK 213
 #define IDS_SETTINGS_INFO 221
-#define IDS_SYSTEM_INFO 222
-#define IDS_NETWORK_INFO 223
 
 #ifndef RC_INVOKED
 void win4wine_properties(HWND owner, HINSTANCE instance);

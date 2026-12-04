@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """Revalidate an existing autologin grant before LightDM starts."""
 import pwd
 import sys

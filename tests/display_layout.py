@@ -94,7 +94,15 @@ def main():
         with patch.object(display_layout, 'LOGIN_LAYOUTS', Path(directory) / 'login'):
             login = display_layout.login_layout(os.getuid())
             login.parent.mkdir(parents=True)
-            assert display_layout.remember(display_layout.snapshot(INTERNAL + DISABLED)[0])
+            current = display_layout.snapshot(INTERNAL + DISABLED)[0]
+            assert display_layout.remember(current)
+            assert not login.exists(), 'a private display must not replace the greeter layout'
+            env = dict(DISPLAY=':99', XDG_SEAT='seat0', XDG_SESSION_ID='1')
+            with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, ':0\n')):
+                assert not display_layout.is_login_display(env)
+                assert display_layout.is_login_display(dict(env, DISPLAY=':0.0'))
+                assert not display_layout.is_login_display(dict(env, XDG_SEAT=''))
+            assert display_layout.remember(current, publish=True)
             assert login.stat().st_mode & 0o777 == 0o644
             with patch.object(display_layout, 'query', return_value=INTERNAL + EXTERNAL), \
                     patch.object(subprocess, 'run') as run:

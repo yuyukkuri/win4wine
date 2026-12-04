@@ -1,5 +1,7 @@
 #!/bin/bash
-# Set up a Win4Wine session on Debian, Fedora or Arch Linux.
+# Set up the XP shell session on this Debian 13 machine, from a fresh install
+# (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
+# Fedora and its derivatives: the packages come from dnf).
 #
 #   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
@@ -7,20 +9,20 @@
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]
 #                    [--wayland] [--wine-install DIR | --jobs N]
 #   scripts/setup.sh --shell win7 --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
+#
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wine-install DIR | --jobs N]
 #
+#   --xp-tray-media PATH    optional XP resources for the Win2k wireless dialogs
+#   --system-settings      install the privileged Win2k settings helper and autologin reconciler
+#   --shutdown-audio       retain the selected sound device during Win2k shutdown
+#   --plymouth             install the Win2k boot artwork from --media (Fedora with dracut)
+#   --blackwingcat-core PATH  use boot artwork from the supplied extended core instead
 #   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
-#                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
-#                  the user's Windows 2000 SP4 ISO or Windows directory
-#   --xp-tray-media PATH
-#                  with --shell win2k, optionally extract the XP SP3 tray
-#                  resources that are absent in Windows 2000
+#                  --shell win7, the user's Windows 7 SP1 x64 ISO
 #   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
 #                  (classic look), downloaded from the ReactOS release, so no XP media
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
 #                  from the user's Windows 7 ISO, in the language of its media.
-#                  win2k: Windows 2000's shell from the user's Windows 2000 media,
-#                  in the language of its media.
 #                  Each is registered as its own session ("ReactOS Shell (Wine, X11)",
 #                  "Windows 7 Shell (Wine, X11)"), beside the others that are set up
 #   --lang L       ja or en: the language of the ReactOS shell and its session
@@ -30,7 +32,7 @@
 #                  of XP's Welcome screen
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
-#                  Windows 7's logon screen; with --shell win2k, Windows 2000's
+#                  Windows 7's logon screen
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -52,7 +54,7 @@
 #                  Wayland applications with the shell's frames
 #   --wine-install DIR
 #                  use a Wine built elsewhere with this repository's patches (the
-#                  .local/wine-install of another machine running the same distribution)
+#                  .local/wine-install of another Debian 13 machine, copied anywhere)
 #                  instead of building it here
 #   --jobs N       parallel jobs for the Wine build (default: the number of CPUs)
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
@@ -69,6 +71,10 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
 media=
 xp_tray_media=
+extended_core=
+system_settings=no
+shutdown_audio=no
+plymouth=no
 shell=xp
 lang=
 greeter=no
@@ -82,8 +88,12 @@ prebuilt=
 shadowfb=yes
 while (($#)); do
     case $1 in
-        --media) media=${2:?--media needs a path}; shift 2 ;;
         --xp-tray-media) xp_tray_media=${2:?--xp-tray-media needs a path}; shift 2 ;;
+        --system-settings) system_settings=yes; shift ;;
+        --shutdown-audio) shutdown_audio=yes; shift ;;
+        --plymouth) plymouth=yes; shift ;;
+        --blackwingcat-core) extended_core=${2:?--blackwingcat-core needs a path}; plymouth=yes; shift 2 ;;
+        --media) media=${2:?--media needs a path}; shift 2 ;;
         --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
@@ -99,8 +109,7 @@ while (($#)); do
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
     esac
 done
-[[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
-    { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+[[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] || { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
 if [[ $shell == win7 ]]; then
     [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
     [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 7 shell follows its media\n' >&2; exit 2; }
@@ -145,18 +154,31 @@ fi
 [[ -z $smoothing || $smoothing == standard || $smoothing == cleartype ]] ||
     { printf -- '--font-smoothing is standard or cleartype\n' >&2; exit 2; }
 [[ -z $media ]] || media=$(realpath -e -- "$media")
-if [[ -n $xp_tray_media ]]; then
-    [[ $shell == win2k ]] || { printf -- '--xp-tray-media is for --shell win2k\n' >&2; exit 2; }
-    xp_tray_media=$(realpath -e -- "$xp_tray_media")
+if [[ $shell != win2k && ( -n $xp_tray_media || $plymouth == yes || $shutdown_audio == yes || $system_settings == yes ) ]]; then
+    printf 'These optional components require --shell win2k.\n' >&2
+    exit 2
+fi
+[[ -z $xp_tray_media ]] || xp_tray_media=$(realpath -e -- "$xp_tray_media")
+[[ -z $extended_core ]] || extended_core=$(realpath -e -- "$extended_core")
+if [[ $plymouth == yes && -z $extended_core && ! -f $media ]]; then
+    echo 'Supply the Windows 2000 ISO with --media, or an extended core with --blackwingcat-core.' >&2
+    exit 2
 fi
 [[ $EUID -ne 0 ]] || { printf 'Run this as the user who will log in, not as root\n' >&2; exit 2; }
 [[ $root != *[[:space:]]* ]] || { printf 'The checkout path must not contain spaces: %s\n' "$root" >&2; exit 2; }
 # Debian 13 is the tested system; Arch Linux and its derivatives (CachyOS,
-# EndeavourOS, ...) get their packages from pacman instead of apt, Fedora
-# from dnf.
+# EndeavourOS, ...) get their packages from pacman instead of apt.
+# Fedora and its derivatives (Nobara, Ultramarine, ...) get them from dnf. The image-based
+# Fedoras (Silverblue, Kinoite, Bazzite, ...) cannot install the session into /usr.
+if [[ -e /run/ostree-booted ]]; then
+    printf 'This is an image-based system (%s): /usr is read-only, so the session cannot be installed here.\n' \
+        "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
+    printf 'Use a package-based Debian, Arch or Fedora install (a VM is fine) for now.\n' >&2
+    exit 2
+fi
 if command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
     distro=arch
-elif [[ $(. /etc/os-release 2>/dev/null; echo "$ID") == fedora ]]; then
+elif command -v dnf >/dev/null && ! command -v apt-get >/dev/null; then
     distro=fedora
 else
     distro=debian
@@ -173,11 +195,7 @@ install_input_method() {
         mapfile -t missing < <(pacman -T fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool || true)
         ((${#missing[@]} == 0)) || sudo pacman -S --needed --noconfirm "${missing[@]}"
     elif [[ $distro == fedora ]]; then
-        missing=()
-        for package in fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool; do
-            rpm -q "$package" >/dev/null 2>&1 || missing+=("$package")
-        done
-        ((${#missing[@]} == 0)) || sudo dnf install -y "${missing[@]}"
+        fedora_install fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt fcitx5-configtool
     else
         missing=()
         for package in fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
@@ -190,8 +208,8 @@ install_input_method() {
 }
 mkdir -p "$local"
 
-# The same packages on Arch Linux (pacman). Arch's and Fedora's display
-# manager is the target of display-manager.service.
+# The same packages on Arch Linux (pacman). Arch's display manager is the
+# target of display-manager.service.
 arch_display_manager() {
     basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)" .service
 }
@@ -201,14 +219,12 @@ arch_packages() {
         base-devel flex bison pkgconf git ca-certificates gettext
         libx11 libxext libxrender libxrandr libxi libxcursor libxinerama
         freetype2 fontconfig gnutls libglvnd alsa-lib dbus systemd-libs
-        libusb vulkan-headers
         mingw-w64-gcc
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
-        xorg-server xorg-xsetroot xorg-setxkbmap xorg-xrandr xterm python python-xlib
-        python-gobject python-pillow glib2 gdk-pixbuf2 librsvg gtk3 maim xfce4-clipman-plugin
-        vulkan-icd-loader vulkan-intel vulkan-radeon
+        xorg-server xorg-xsetroot xorg-setxkbmap xterm python python-xlib
+        python-gobject glib2 gdk-pixbuf2 librsvg
     )
     # 7z: 7zip, unless p7zip (which conflicts with it) already gives one
     command -v 7z >/dev/null || packages+=(7zip)
@@ -222,11 +238,12 @@ arch_packages() {
             xorg-xwayland wlr-randr
         )
     fi
-    if [[ $shell == reactos && $lang == ja ]] || [[ $shell == win2k && $lang == ja ]]; then
-        packages+=(noto-fonts-cjk)
-    fi
     if [[ $shell == win2k ]]; then
-        packages+=(python-cairo polkit bluez-utils blueman network-manager-applet pavucontrol)
+        packages+=(python-cairo gtk3 python-pillow libpulse)
+        [[ $shutdown_audio != yes ]] || packages+=(acl)
+    fi
+    if [[ $shell == reactos && $lang == ja ]]; then
+        packages+=(noto-fonts-cjk)
     fi
     if [[ $greeter == yes ]]; then
         packages+=(lightdm lightdm-gtk-greeter gtk3 python-cairo)
@@ -246,60 +263,66 @@ arch_packages() {
     fi
 }
 
-# The same packages on Fedora (dnf).
+# The same packages on Fedora (dnf). Like Arch, the display manager is the
+# target of display-manager.service.
+fedora_install() {
+    local package missing=()
+    for package in "$@"; do
+        rpm -q --whatprovides "$package" >/dev/null 2>&1 || missing+=("$package")
+    done
+    if ((${#missing[@]})); then
+        sudo dnf install -y --setopt=install_weak_deps=False "${missing[@]}"
+    else
+        printf 'All installed\n'
+    fi
+}
 fedora_packages() {
     packages=(
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
-        gcc make flex bison pkgconf-pkg-config gettext git ca-certificates
-        libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel
-        libXcursor-devel libXinerama-devel
-        freetype-devel fontconfig-devel gnutls-devel mesa-libGL-devel alsa-lib-devel
-        dbus-devel systemd-devel libusb1-devel vulkan-loader-devel
-        mingw32-gcc mingw64-gcc mingw32-binutils
+        gcc gcc-c++ make flex bison pkgconf-pkg-config git ca-certificates gettext
+        libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel libXinerama-devel
+        freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel dbus-devel systemd-devel
+        mingw32-gcc mingw64-gcc
         # extraction, prefix creation
-        cabextract 7zip xorg-x11-server-Xvfb xorg-x11-xauth
+        cabextract xorg-x11-server-Xvfb xorg-x11-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
-        xorg-x11-server-Xorg xsetroot setxkbmap xkbcomp xrandr xterm
-        python3 python3-xlib python3-gobject python3-pillow glib2 gdk-pixbuf2 librsvg2 gtk3 maim xfce4-clipman-plugin
-        mesa-vulkan-drivers vulkan-loader
+        xorg-x11-server-Xorg xsetroot setxkbmap xterm python3 python3-xlib
+        python3-gobject glib2 gdk-pixbuf2 librsvg2
     )
+    # 7z: Fedora's 7zip package (it also provides p7zip-plugins), unless one is installed
+    command -v 7z >/dev/null || packages+=(7zip)
     if [[ $wayland == yes ]]; then
-        packages+=(meson ninja-build wayland-devel wayland-protocols-devel
-                   libxkbcommon-devel libxml2-devel cairo-devel pango-devel glib2-devel
-                   libinput-devel pixman-devel libpng-devel librsvg2-devel libdrm-devel
-                   mesa-libgbm-devel mesa-libEGL-devel libseat-devel libdisplay-info-devel
-                   libliftoff-devel lcms2-devel hwdata libxcb-devel xcb-util-errors-devel
-                   xcb-util-wm-devel xcb-util-renderutil-devel xorg-x11-server-Xwayland wlr-randr)
+        packages+=(
+            # labwc and wlroots (wayland/build.sh), Xwayland, the outputs' settings
+            meson ninja-build wayland-protocols-devel wayland-devel libxkbcommon-devel libxml2-devel
+            cairo-devel pango-devel glib2-devel libinput-devel pixman-devel libpng-devel
+            librsvg2-devel libdrm-devel mesa-libgbm-devel mesa-libEGL-devel libseat-devel libdisplay-info-devel
+            libliftoff-devel lcms2-devel hwdata hwdata-devel libxcb-devel
+            xcb-util-errors-devel xcb-util-wm-devel xcb-util-renderutil-devel
+            xorg-x11-server-Xwayland wlr-randr
+        )
     fi
-    if [[ $shell == win2k ]]; then
-        packages+=(python3-cairo polkit bluez blueman NetworkManager-wifi nm-connection-editor
-                   pavucontrol pulseaudio-utils)
-        if ! rpm -q pulseaudio >/dev/null 2>&1; then
-            packages+=(pipewire-pulseaudio wireplumber)
-        fi
-    fi
-    if [[ $shell == reactos && $lang == ja ]] || [[ $shell == win2k && $lang == ja ]]; then
+    if [[ $shell == reactos && $lang == ja ]]; then
         packages+=(google-noto-sans-cjk-fonts)
     fi
     if [[ $greeter == yes ]]; then
-        packages+=(lightdm lightdm-gtk python3-cairo)
+        packages+=(lightdm lightdm-gtk lightdm-gobject gtk3 python3-cairo)
     elif [[ -z $(arch_display_manager) ]]; then
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk)
     fi
-    missing=()
-    for package in "${packages[@]}"; do
-        rpm -q "$package" >/dev/null 2>&1 || missing+=("$package")
-    done
-    if ((${#missing[@]})); then
-        sudo dnf install -y "${missing[@]}"
-    else
-        printf 'All installed\n'
+    if [[ $shell == win2k ]]; then
+        packages+=(gtk3 python3-cairo python3-pillow pulseaudio-utils)
+        [[ $shutdown_audio != yes ]] || packages+=(acl)
+        [[ $plymouth != yes ]] || packages+=(plymouth-plugin-script plymouth-plugin-label grubby dracut)
     fi
+    fedora_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
         sudo systemctl enable --force lightdm.service
     fi
+    # The X session needs the default target to be graphical
+    [[ $(systemctl get-default) == graphical.target ]] || sudo systemctl set-default graphical.target
 }
 
 step 'Packages'
@@ -315,15 +338,12 @@ else
         gettext
         libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
         libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libdbus-1-dev libudev-dev
-        libusb-1.0-0-dev libvulkan-dev
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
         cabextract p7zip-full xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor
         xserver-xorg x11-xserver-utils x11-xkb-utils xterm python3 python3-xlib
-        python3-gi python3-pil gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
-        gir1.2-gtk-3.0 maim xfce4-clipman
-        mesa-vulkan-drivers
+        python3-gi gir1.2-glib-2.0 gir1.2-gdkpixbuf-2.0 librsvg2-common
         locales
     )
     if [[ $wayland == yes ]]; then
@@ -338,14 +358,14 @@ else
             libxcb-xfixes0-dev libxcb-xinput-dev xwayland wlr-randr
         )
     fi
-    if [[ $shell == reactos && $lang == ja ]] || [[ $shell == win2k && $lang == ja ]]; then
-        # Japanese text where the shell's own fonts are not linked in (the folder
+    if [[ $shell == win2k ]]; then
+        packages+=(python3-gi-cairo gir1.2-gtk-3.0 python3-pil pulseaudio-utils)
+        [[ $shutdown_audio != yes ]] || packages+=(acl)
+    fi
+    if [[ $shell == reactos && $lang == ja ]]; then
+        # Japanese text where ReactOS's DroidSansFallback is not linked in (the folder
         # window's address bar, Linux applications); the XP shell has XP's MS Gothic
         packages+=(fonts-noto-cjk)
-    fi
-    if [[ $shell == win2k ]]; then
-        packages+=(python3-gi-cairo polkitd pkexec bluez blueman network-manager-gnome
-                   pavucontrol pulseaudio-utils)
     fi
     if [[ $greeter == yes ]]; then
         packages+=(lightdm lightdm-gtk-greeter gir1.2-lightdm-1 gir1.2-gtk-3.0 python3-gi-cairo)
@@ -378,19 +398,15 @@ make_locale() {
     [[ $lang == ja ]] || locale=en_US.UTF-8
     [[ $lang != ja ]] || install_input_method
     step "Locale $locale"
-    if locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
-        printf '%s exists\n' "$locale"
-    elif [[ $distro == fedora ]]; then
-        # Fedora's locales come as glibc language packs, not from locale.gen.
-        sudo dnf install -y "glibc-langpack-${locale%%_*}"
-    elif [[ $distro == arch ]]; then
+    if [[ $distro == fedora ]]; then
+        # Fedora has no locale-gen: each language's locales are a glibc langpack
+        fedora_install "glibc-langpack-${locale%%_*}"
+    elif ! locale -a | grep -qix "${locale%.UTF-8}.utf8"; then
         sudo sed -i "s/^# *\\($locale UTF-8\\)/\\1/" /etc/locale.gen
         grep -q "^$locale UTF-8" /etc/locale.gen || echo "$locale UTF-8" | sudo tee -a /etc/locale.gen >/dev/null
         sudo locale-gen
     else
-        sudo sed -i "s/^# *\\($locale UTF-8\\)/\\1/" /etc/locale.gen
-        grep -q "^$locale UTF-8" /etc/locale.gen || echo "$locale UTF-8" | sudo tee -a /etc/locale.gen >/dev/null
-        sudo locale-gen
+        printf '%s exists\n' "$locale"
     fi
 }
 
@@ -415,8 +431,13 @@ has_d3dx9() {
 if [[ -n $prebuilt ]]; then
     [[ -f $prebuilt/lib/wine/x86_64-windows/win4wine-controls.dll && -x $prebuilt/bin/wine ]] ||
         { printf '%s is not a Wine install built by wine/build.sh\n' "$prebuilt" >&2; exit 1; }
-    [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
-        { printf '%s does not match the %s Wine patch profile of this checkout\n' "$prebuilt" "$wine_profile" >&2; exit 1; }
+    if [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) != "$patches" ]]; then
+        if [[ $shell == win2k ]]; then
+            printf '%s does not match the Windows 2000 Wine patch profile of this checkout\n' "$prebuilt" >&2
+            exit 1
+        fi
+        printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
+    fi
     has_d3dx9 "$prebuilt" ||
         { printf '%s is missing Wine D3DX9_43 modules\n' "$prebuilt" >&2; exit 1; }
     wine=$prebuilt/bin/wine
@@ -436,7 +457,11 @@ else
 fi
 
 step 'Bridge'
-"$root/bridge-wm/build.sh" "$wine"
+if [[ $shell == win2k ]]; then
+    "$root/bridge-wm/build.sh" "$wine"
+else
+    "$root/bridge-wm/build.sh"
+fi
 printf 'Built .local/bridge\n'
 
 labwc=$local/labwc-install/bin/labwc
@@ -765,7 +790,12 @@ fi
 step 'Login screen and cursors'
 if [[ $shell == win7 ]]; then
     # Windows 7's Aero cursors for the session (and the logon screen).
-    "$root/greeter/install-cursors.sh" win7 "$assets"
+    theme=$(mktemp -d)
+    python3 "$root/greeter/cursors.py" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-win7"
+    sudo rm -rf /usr/share/icons/win4wine-win7
+    sudo cp -r "$theme/win4wine-win7" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-win7
+    rm -rf "$theme"
     printf 'Installed Windows 7 cursors\n'
     if [[ $greeter == yes ]]; then
         "$root/greeter/install.sh" --win7 "$assets" \
@@ -807,11 +837,27 @@ EOF
     fi
 else
     # XP's cursors for the session only; LightDM, if any, keeps its own greeter.
-    "$root/greeter/install-cursors.sh" xp "$assets"
+    theme=$(mktemp -d)
+    python3 "$root/greeter/cursors.py" "$assets/resources/user32.dll" "$theme/win4wine-xp"
+    sudo rm -rf /usr/share/icons/win4wine-xp
+    sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-xp
+    rm -rf "$theme"
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+if [[ $system_settings == yes ]]; then "$root/greeter/install-settings.sh"; fi
+if [[ $shutdown_audio == yes ]]; then "$root/session/install-shutdown-audio.sh"; fi
+if [[ $plymouth == yes ]]; then
+    if [[ -n $extended_core ]]; then
+        "$root/boot/install.sh" --style blackwingcat --media "$extended_core"
+    else
+        "$root/boot/install.sh" --media "$media"
+    fi
+fi
+
 step 'Done'
+
 if [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
 elif [[ $shell == reactos ]]; then

@@ -1,0 +1,25 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: take the mouse speed argument from pvParam
+
+Purpose: Apply mouse speed changes from Mouse Properties.
+Windows behavior: SPI_SETMOUSESPEED carries the new sensitivity in pvParam.
+Wine before: Wine stored uiParam, so requesting speed 14 could persist zero.
+Change: Pass the pointer-sized value to the sensitivity setter.
+Scope: SPI_SETMOUSESPEED.
+---
+ dlls/win32u/sysparams.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index dc54436..1025aea 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6655,7 +6655,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+         ret = get_entry( &entry_MOUSESPEED, val, ptr );
+         break;
+     case SPI_SETMOUSESPEED:
+-        ret = set_entry( &entry_MOUSESPEED, val, ptr, winini );
++        ret = set_entry( &entry_MOUSESPEED, PtrToUlong( ptr ), ptr, winini );
+         break;
+     case SPI_GETSCREENSAVERRUNNING:
+         ret = get_entry( &entry_SCREENSAVERRUNNING, val, ptr );

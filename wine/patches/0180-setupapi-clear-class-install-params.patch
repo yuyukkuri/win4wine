@@ -1,0 +1,66 @@
+From: 舞宮@杳冥電報社 <81225778+yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] setupapi: clear class install parameters with a null buffer
+
+Purpose: Allow the hardware wizard to cancel a class installation.
+Windows behavior: SetupDiSetClassInstallParams accepts a null parameter pointer and
+zero size to clear the parameters.
+Wine before: The stub read the null pointer while logging.
+Change: Handle the clear operation before accessing parameter fields.
+Scope: SetupDiSetClassInstallParams null-buffer calls.
+---
+ dlls/setupapi/devinst.c | 35 +++++++++++++++++++++++++++++------
+ 1 file changed, 29 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+index 61e84f3..3a75555 100644
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -4445,9 +4445,8 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
+        PSP_CLASSINSTALL_HEADER ClassInstallParams,
+        DWORD ClassInstallParamsSize)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    return SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData,
++                                         ClassInstallParams, ClassInstallParamsSize);
+ }
+ 
+ /***********************************************************************
+@@ -4459,9 +4458,33 @@ BOOL WINAPI SetupDiSetClassInstallParamsW(
+        PSP_CLASSINSTALL_HEADER ClassInstallParams,
+        DWORD ClassInstallParamsSize)
+ {
+-    FIXME("%p %p %x %lu\n",DeviceInfoSet, DeviceInfoData,
+-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
+-    return FALSE;
++    struct device *device;
++
++    TRACE("%p, %p, %p, %lu\n", DeviceInfoSet, DeviceInfoData, ClassInstallParams,
++          ClassInstallParamsSize);
++
++    if (ClassInstallParams)
++    {
++        FIXME("Setting class install parameters is not implemented.\n");
++        return FALSE;
++    }
++
++    if (!get_device_set(DeviceInfoSet))
++        return FALSE;
++    if (ClassInstallParamsSize)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++
++    if (DeviceInfoData)
++    {
++        if (!(device = get_device(DeviceInfoSet, DeviceInfoData)))
++            return FALSE;
++        device->params.Flags &= ~DI_CLASSINSTALLPARAMS;
++    }
++
++    return TRUE;
+ }
+ 
+ static BOOL call_coinstallers(WCHAR *list, DI_FUNCTION function, HDEVINFO devinfo, SP_DEVINFO_DATA *device_data)

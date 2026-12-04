@@ -22,6 +22,10 @@ import subprocess
 import sys
 import tempfile
 
+# Used as a standalone, isolated subprocess when checking the user prefix.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import system_store
+
 SNIPPET = Path('/etc/lightdm/lightdm.conf.d/'
                '96-win4wine-autologin.conf')
 MARKER = '# win4wine managed autologin'
@@ -34,13 +38,11 @@ class AutologinError(Exception):
     pass
 
 
-def snippet_path():
-    return Path(os.environ.get('WIN4WINE_AUTOLOGIN_SNIPPET', SNIPPET))
-
 
 @contextmanager
 def locked():
-    path = snippet_path()
+    path = SNIPPET
+    system_store.check_file(path.with_suffix('.lock'))
     fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -124,19 +126,14 @@ def check_account_prefix(account, prefix, *, registry=False):
 
 def current():
     """The snippet's text, or None when absent."""
-    path = snippet_path()
-    if path.is_symlink():
-        raise AutologinError(f'{path} is a symbolic link')
-    try:
-        return path.read_text(errors='replace')
-    except FileNotFoundError:
-        return None
+    path = SNIPPET
+    return path.read_text(errors='replace') if system_store.check_file(path) else None
 
 
 def apply(content):
     """Make the snippet exactly `content` (a string), or remove it
     (None). Refuses to touch a file that is not ours. Idempotent."""
-    path = snippet_path()
+    path = SNIPPET
     existing = current()
     if existing is not None and not is_managed(existing):
         raise AutologinError(

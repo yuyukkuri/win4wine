@@ -2,17 +2,12 @@
 #include "win4wine-cpl.h"
 
 IDI_W4W_SETTINGS ICON "win4wine-settings.ico"
-IDI_W4W_NETWORK ICON "win4wine-network.ico"
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 STRINGTABLE
 BEGIN
     IDS_SETTINGS "Win4Wine Settings"
-    IDS_SYSTEM "System"
-    IDS_NETWORK "Network and Dial-up Connections"
     IDS_SETTINGS_INFO "Configure Win4Wine."
-    IDS_SYSTEM_INFO "Open System Properties."
-    IDS_NETWORK_INFO "Manage network connections."
 END
 
 #pragma code_page(65001)
@@ -20,11 +15,7 @@ LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
 STRINGTABLE
 BEGIN
     IDS_SETTINGS "Win4Wine 設定"
-    IDS_SYSTEM "システム"
-    IDS_NETWORK "ネットワークとダイヤルアップ接続"
     IDS_SETTINGS_INFO "Win4Wine の動作を設定します。"
-    IDS_SYSTEM_INFO "システムのプロパティを開きます。"
-    IDS_NETWORK_INFO "ネットワーク接続を管理します。"
 END
 
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL

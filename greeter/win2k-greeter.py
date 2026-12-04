@@ -425,8 +425,11 @@ class Greeter:
 
     def default_session(self):
         user = LightDM.UserList.get_instance().get_user_by_name(self.screen.user)
-        session = (user.get_session() if user else None) or self.lightdm.get_default_session_hint()
-        return session if not self.sessions or session in self.sessions else next(iter(self.sessions))
+        from welcome import login_session
+        default = self.lightdm.get_default_session_hint()
+        if self.sessions and default not in self.sessions:
+            default = 'win2k-shell' if 'win2k-shell' in self.sessions else next(iter(self.sessions))
+        return login_session(user.get_session() if user else None, self.sessions, default)
 
     def update_session_choice(self):
         self.screen.session_choice = self.sessions.get(self.selected_session or self.default_session())

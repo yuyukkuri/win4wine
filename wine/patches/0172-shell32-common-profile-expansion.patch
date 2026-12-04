@@ -1,0 +1,189 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] dlls: honor registered common folders in the Windows 2000 profile
+
+Purpose: Use the same common profile in the session environment and shell folder
+resolution.
+Windows behavior: Windows 2000 exposes its All Users profile and honors Shell
+Folders entries when User Shell Folders lacks a value.
+Wine before: Common paths expanded to the modern Public profile, separating Explorer
+from its registered Start menu and desktop.
+Change: Supply the Win2k environment during wineboot, expand common profile
+variables and fall back to Shell Folders for missing values.
+Scope: Windows 2000 shell profile.
+---
+ dlls/shell32/shellpath.c     | 76 ++++++++++++++++++++++++++++++++++++--------
+ programs/wineboot/wineboot.c | 26 ++++++++++++---
+ 2 files changed, 85 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index 67f50a9..757be1b 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -49,6 +49,7 @@
+ #include "pidl.h"
+ #include "shlwapi.h"
+ #include "sddl.h"
++#include "wine/win4wine.h"
+ #include "knownfolders.h"
+ #include "initguid.h"
+ #include "shobjidl.h"
+@@ -2178,6 +2179,28 @@ static HRESULT _SHGetUserShellFolderPath(HKEY rootKey, LPCWSTR userPrefix,
+         else
+             hr = S_OK;
+     }
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        /* The genuine shell also reads the Shell Folders key: some
++         * values (Administrative Tools, Common Administrative
++         * Tools) exist only there on a genuine install. */
++        dwPathLen = MAX_PATH * sizeof(WCHAR);
++        if (!RegQueryValueExW(shellFolderKey, value, NULL, &dwType,
++         (LPBYTE)path, &dwPathLen) && (dwType == REG_EXPAND_SZ || dwType == REG_SZ))
++        {
++            path[dwPathLen / sizeof(WCHAR)] = '\0';
++            if (dwType == REG_EXPAND_SZ && path[0] == '%')
++            {
++                WCHAR szTemp[MAX_PATH];
++
++                _SHExpandEnvironmentStrings(path, szTemp);
++                lstrcpynW(path, szTemp, MAX_PATH);
++            }
++            hr = S_OK;
++        }
++        else
++            hr = E_FAIL;
++    }
+     else
+         hr = E_FAIL;
+     RegCloseKey(shellFolderKey);
+@@ -2586,22 +2609,40 @@ static HRESULT _SHExpandEnvironmentStrings(LPCWSTR szSrc, LPWSTR szDest)
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            GetSystemDirectoryW(def_val, MAX_PATH);
+-            lstrcpyW( def_val + 3, L"users\\Public" );
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szAllUsers);
++            }
++            else
++            {
++                GetSystemDirectoryW(def_val, MAX_PATH);
++                lstrcpyW( def_val + 3, L"users\\Public" );
+ 
+-            hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
+-            PathAppendW(szDest, szAllUsers);
++                hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
++                PathAppendW(szDest, szAllUsers);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%ALLUSERSPROFILE%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%PUBLIC%", lstrlenW(L"%PUBLIC%")))
+         {
+             WCHAR szAllUsers[MAX_PATH], def_val[MAX_PATH];
+ 
+-            GetSystemDirectoryW(def_val, MAX_PATH);
+-            lstrcpyW( def_val + 3, L"users\\Public" );
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            {
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szAllUsers, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szAllUsers);
++            }
++            else
++            {
++                GetSystemDirectoryW(def_val, MAX_PATH);
++                lstrcpyW( def_val + 3, L"users\\Public" );
+ 
+-            hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
+-            PathAppendW(szDest, szAllUsers);
++                hr = _SHGetProfilesValue(key, L"Public", szAllUsers, def_val);
++                PathAppendW(szDest, szAllUsers);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%PUBLIC%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%ProgramData%", lstrlenW(L"%ProgramData%")))
+@@ -2620,14 +2661,23 @@ static HRESULT _SHExpandEnvironmentStrings(LPCWSTR szSrc, LPWSTR szDest)
+                 RegCloseKey(shellFolderKey);
+             }
+ 
+-            if (!in_registry)
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+             {
+-                GetSystemDirectoryW(def_val, MAX_PATH);
+-                lstrcpyW( def_val + 3, L"ProgramData" );
++                hr = _SHGetProfilesValue(key, L"AllUsersProfile", szProgramData, L"All Users");
++                PathAppendW(szDest, szProfilesPrefix);
++                PathAppendW(szDest, szProgramData);
+             }
++            else
++            {
++                if (!in_registry)
++                {
++                    GetSystemDirectoryW(def_val, MAX_PATH);
++                    lstrcpyW( def_val + 3, L"ProgramData" );
++                }
+ 
+-            hr = _SHGetProfilesValue(key, L"ProgramData", szProgramData, def_val);
+-            PathAppendW(szDest, szProgramData);
++                hr = _SHGetProfilesValue(key, L"ProgramData", szProgramData, def_val);
++                PathAppendW(szDest, szProgramData);
++            }
+             PathAppendW(szDest, szTemp + lstrlenW(L"%ProgramData%"));
+         }
+         else if (!wcsnicmp(szTemp, L"%USERPROFILE%", lstrlenW(L"%USERPROFILE%")))
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 3fb13f4..29f2077 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -72,6 +72,7 @@
+ #include <wine/list.h>
+ #include <wine/asm.h>
+ #include <wine/debug.h>
++#include "wine/win4wine.h"
+ 
+ #include <shlobj.h>
+ #include <shobjidl.h>
+@@ -887,19 +888,36 @@ static void create_volatile_environment_registry_key(void)
+     if (SUCCEEDED(hr))
+     {
+         set_reg_value( hkey, L"USERPROFILE", path );
+-        set_reg_value( hkey, L"HOMEPATH", path + 2 );
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++            set_reg_value( hkey, L"HOMEPATH", L"\\" );
++        else
++            set_reg_value( hkey, L"HOMEPATH", path + 2 );
+         path[2] = '\0';
+         set_reg_value( hkey, L"HOMEDRIVE", path );
+     }
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        hr = SHGetFolderPathW( NULL, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
++        if (SUCCEEDED(hr))
++        {
++            /* Common AppData is <All Users profile>\Application Data. */
++            PathRemoveFileSpecW( path );
++            set_reg_value( hkey, L"ALLUSERSPROFILE", path );
++        }
++    }
++
+     size = ARRAY_SIZE(path);
+     if (GetUserNameW( path, &size )) set_reg_value( hkey, L"USERNAME", path );
+ 
+     set_reg_value( hkey, L"HOMESHARE", L"" );
+ 
+-    hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
+-    if (SUCCEEDED(hr))
+-        set_reg_value( hkey, L"LOCALAPPDATA", path );
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++    {
++        hr = SHGetFolderPathW( NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, SHGFP_TYPE_CURRENT, path );
++        if (SUCCEEDED(hr))
++            set_reg_value( hkey, L"LOCALAPPDATA", path );
++    }
+ 
+     size = ARRAY_SIZE(computername) - 2;
+     if (GetComputerNameW(&computername[2], &size))

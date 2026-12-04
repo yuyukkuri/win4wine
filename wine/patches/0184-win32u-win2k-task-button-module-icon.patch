@@ -1,0 +1,76 @@
+From: 舞宮@杳冥電報社 <81225778+yuyukkuri@users.noreply.github.com>
+Subject: [PATCH] win32u: recover an application icon for Win2k task buttons
+
+Purpose: Show the executable icon for windows without a class or window icon.
+Windows behavior: Taskbar buttons identify applications by their icons, including
+applications whose only icon is an executable resource.
+Wine before: The generic caption fallback hid that icon.
+Change: After checking the window and class icons, try the icon property supplied by
+the shell bridge.
+Scope: Win2k task button painting.
+---
+ dlls/win32u/defwnd.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 6bba08f..df6058c 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1246,7 +1246,7 @@ static void draw_nc_frame( HDC  hdc, RECT  *rect, BOOL  active, DWORD style, DWO
+     }
+ }
+ 
+-static HICON get_nc_icon_for_window( HWND hwnd )
++static HICON get_nc_icon_for_window( HWND hwnd, BOOL task_button )
+ {
+     HICON icon = 0;
+     WND *win = get_win_ptr( hwnd );
+@@ -1259,6 +1259,11 @@ static HICON get_nc_icon_for_window( HWND hwnd )
+     }
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICONSM, FALSE );
+     if (!icon) icon = (HICON) get_class_long_ptr( hwnd, GCLP_HICON, FALSE );
++    if (!icon && task_button && win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        static const WCHAR taskbar_icon[] = {'W','i','n','4','W','i','n','e','T','a','s','k','b','a','r','I','c','o','n',0};
++        icon = NtUserGetProp( hwnd, taskbar_icon );
++    }
+ 
+     /* If there is no icon specified and this is not a modal dialog, get the default one. */
+     if (!icon && !(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_DLGMODALFRAME))
+@@ -1329,7 +1334,7 @@ static void draw_caption_bar( HDC hdc, const RECT *rect, DWORD style, BOOL activ
+ /* Draw the system icon */
+ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+ {
+-    HICON icon = get_nc_icon_for_window( hwnd );
++    HICON icon = get_nc_icon_for_window( hwnd, FALSE );
+ 
+     if (icon)
+     {
+@@ -1793,7 +1798,8 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+         pt.x = rc.left + 2;
+         pt.y = (rc.bottom + rc.top - get_system_metrics( SM_CYSMICON )) / 2;
+ 
+-        if (!icon) icon = get_nc_icon_for_window( hwnd );
++        /* The Windows 2000 shell sets 0x2000 on task button captions. */
++        if (!icon) icon = get_nc_icon_for_window( hwnd, flags & 0x2000 );
+         NtUserDrawIconEx( hdc, pt.x, pt.y, icon, get_system_metrics( SM_CXSMICON ),
+                           get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL );
+         rc.left = pt.x + get_system_metrics( SM_CXSMICON );
+@@ -2143,7 +2149,7 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+             {
+                 /* Check system menu */
+                 if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW) &&
+-                    get_nc_icon_for_window( hwnd ))
++                    get_nc_icon_for_window( hwnd, FALSE ))
+                 {
+                     rects.window.right -= get_system_metrics( SM_CYCAPTION ) - 1;
+                     if (pt.x > rects.window.right) return HTSYSMENU;
+@@ -2171,7 +2177,7 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+             {
+                 /* Check system menu */
+                 if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW) &&
+-                    get_nc_icon_for_window( hwnd ))
++                    get_nc_icon_for_window( hwnd, FALSE ))
+                 {
+                     rects.window.left += get_system_metrics( SM_CYCAPTION ) - 1;
+                     if (pt.x < rects.window.left) return HTSYSMENU;

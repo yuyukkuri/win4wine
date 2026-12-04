@@ -35,26 +35,18 @@ compile "$root/.local/bridge/playsound.exe" "$root/session/playsound.c" -mwindow
 compile "$root/.local/bridge/keyboard-watch.exe" "$root/session/keyboard-watch.c" -mwindows -lshell32 -ladvapi32
 compile "$root/.local/bridge/snip.exe" "$root/session/snip.c" -mwindows -lshell32 -luser32
 compile "$root/.local/bridge/win2k-system.exe" "$root/prefix/win2k-system.c" -mwindows -luser32
-logo_source=()
+# The extra Control Panel applet uses the Wine logo from the chosen Win2k build.
 if [[ -n ${1:-} ]]; then
     runtime=$(cd -- "$(dirname -- "$1")/.." && pwd)
-    logo_source=("$runtime/lib/wine/i386-windows/winecfg.exe")
-else
-    for runtime in "$root/.local/wine-install" "$root/.local/wine-install-win2k"; do
-        winecfg=$runtime/lib/wine/i386-windows/winecfg.exe
-        if [[ -f $winecfg ]]; then
-            logo_source=("$winecfg")
-            break
-        fi
-    done
+    python3 "$root/session/control-icons.py" "$root/.local/bridge" "$runtime/lib/wine/i386-windows/winecfg.exe"
+    i686-w64-mingw32-windres -I "$root/session" -I "$root/.local/bridge" "$root/session/win4wine-cpl.rc" -O coff -o "$root/.local/bridge/win4wine-cpl.res"
+    compile "$root/.local/bridge/win4wine.cpl" "$root/session/win4wine-cpl.c" "$root/session/win4wine-properties.c" \
+        "$root/.local/bridge/win4wine-cpl.res" -shared -Wl,--kill-at -luser32 -lcomctl32 -ladvapi32 -lshell32
+    rm -f "$root/.local/bridge/win4wine-cpl.res"
 fi
-python3 "$root/session/control-icons.py" "$root/.local/bridge" "${logo_source[@]}"
-i686-w64-mingw32-windres -I "$root/session" -I "$root/.local/bridge" "$root/session/win4wine-cpl.rc" -O coff -o "$root/.local/bridge/win4wine-cpl.res"
-compile "$root/.local/bridge/win4wine.cpl" "$root/session/win4wine-cpl.c" "$root/session/win4wine-properties.c" \
-    "$root/.local/bridge/win4wine-cpl.res" -shared -Wl,--kill-at -luser32 -lcomctl32 -ladvapi32 -lshell32
-rm -f "$root/.local/bridge/win4wine-cpl.res"
 compile "$root/.local/bridge/session-end.exe" "$root/session/session-end.c" -mwindows -luser32
 compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
+compile "$root/.local/bridge/win2k-control.cpl" "$root/prefix/win2k-control.c" -shared -Wl,--kill-at -lshell32 -luser32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.

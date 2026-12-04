@@ -20,8 +20,9 @@ static void launch(WCHAR *command)
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command, int show)
 {
-    int argc;
-    WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    WCHAR script[32768], enabled[2];
+    DWORD count;
+    BOOL registered = FALSE;
     WCHAR capture[32768];
     WCHAR history[] = L"/usr/bin/env xfce4-popup-clipman";
     MSG message;
@@ -31,12 +32,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command, int 
     (void)previous;
     (void)command;
     (void)show;
-    if (argv && argc == 2)
-        length = swprintf(capture, ARRAYSIZE(capture), L"/usr/bin/env \"%ls\"", argv[1]);
-    LocalFree(argv);
-    if (length < 0 || !RegisterHotKey(NULL, CAPTURE, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'S'))
-        return 1;
-    RegisterHotKey(NULL, HISTORY, MOD_WIN | MOD_NOREPEAT, 'V');
+    count = GetEnvironmentVariableW(L"WIN4WINE_SNIP_SCRIPT", script, ARRAYSIZE(script));
+    if (count && count < ARRAYSIZE(script))
+        length = swprintf(capture, ARRAYSIZE(capture), L"/usr/bin/env \"%ls\"", script);
+    if (length > 0 && length < (int)ARRAYSIZE(capture))
+        registered = RegisterHotKey(NULL, CAPTURE, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 'S');
+    if (GetEnvironmentVariableW(L"WIN4WINE_CLIP_HISTORY", enabled, ARRAYSIZE(enabled)) == 1 && enabled[0] == '1')
+        registered |= RegisterHotKey(NULL, HISTORY, MOD_WIN | MOD_NOREPEAT, 'V');
+    if (!registered) return 1;
     while (GetMessageW(&message, NULL, 0, 0) > 0)
     {
         if (message.message != WM_HOTKEY) continue;

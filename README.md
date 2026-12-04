@@ -17,9 +17,9 @@
 
 ## このフォークで試せる Windows 2000 シェル
 
-[`win2k-integration` ブランチ](https://github.com/yuyukkuri/win4wine/tree/win2k-integration) では、Windows 2000 Professional SP4 の ISO を使って、Windows 2000 の Explorer とログオン画面を試せます。基本的なコントロール パネル、タスクトレイの Wi-Fi・Bluetooth・バッテリー・音量、起動と終了の画面にも対応しています。黒翼猫版の起動画面を使う場合は、黒翼猫拡張コアのパッケージを用意してください。
+このフォークの `master` では、Windows 2000 Professional SP4 の ISO を使って、Windows 2000 の Explorer とログオン画面を試せます。基本的なコントロール パネル、タスクトレイの Wi-Fi・Bluetooth・バッテリー・音量、起動と終了の画面にも対応しています。黒翼猫版の起動画面を使う場合は、黒翼猫拡張コアのパッケージを用意してください。
 
-Debian・Arch Linux では `scripts/setup.sh --shell win2k`、Fedora では `scripts/setup-fedora.sh --shell win2k` を入口にします。[導入手順](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/INSTALL.md#1-まとめて入れる)・[Windows 2000 シェルの詳細](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/docs/win2k.md)・[本家への提案（PR #14）](https://github.com/mikuta0407/win4wine/pull/14)
+Debian・Arch Linux・Fedora では `scripts/setup.sh --shell win2k` を使えます。[導入手順](https://github.com/yuyukkuri/win4wine/blob/master/INSTALL.md#1-まとめて入れる)・[Windows 2000 シェルの詳細](https://github.com/yuyukkuri/win4wine/blob/master/docs/win2k.md)・[本家への提案（PR #14）](https://github.com/mikuta0407/win4wine/pull/14)
 
 > [!IMPORTANT]
 > **個人の実験的なプロジェクトです。** 日常の作業環境として使えるほど完成してはいません。
@@ -179,6 +179,8 @@ LightDM ─ XP のようこそ画面 (greeter/)
 - [AshesTom](https://github.com/AshesTom) さん（[フォーク](https://github.com/AshesTom/win4wine)）: XP の画面のプロパティ、
   サウンド、キーボードの配列、通知領域の XP のアイコン、スタートメニューの左の列、Internet Explorer 6 と Windows Media Player 9、
   起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
+- [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine 0094 の NdrStubCall3）。
+- [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
 
 ## ライセンス
 

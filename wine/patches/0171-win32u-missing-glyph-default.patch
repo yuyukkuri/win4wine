@@ -1,0 +1,61 @@
+From: Muse <claude@localhost>
+Subject: [PATCH] win32u: use the font's default glyph for missing characters
+
+Purpose: Match missing-character metrics and drawing in legacy fonts.
+Windows behavior: Windows 2000 Japanese fonts without an OS/2 default character use
+the CP932 default character in glyph and metric queries.
+Wine before: Wine returned the .notdef glyph and its advance.
+Change: Resolve the default character for the charset and use its glyph when a
+lookup requests substitution.
+Scope: Missing glyph lookup and metrics in affected fonts.
+---
+ dlls/win32u/font.c     |  6 +++++-
+ dlls/win32u/freetype.c | 11 +++++++++++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 5a0a23f..18812bd 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -3854,7 +3854,11 @@ static UINT get_glyph_index_linked( struct gdi_font **font, UINT glyph )
+             return res;
+         }
+     }
+-    return 0;
++    /* No font in the link chain has the glyph: Windows substitutes the
++       base font's default character glyph (the tmDefaultChar glyph,
++       e.g. U+FF65 for Japanese fonts) instead of glyph 0. When the
++       default glyph is 0 this changes nothing. */
++    return font_funcs->get_default_glyph( *font );
+ }
+ 
+ 
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index fe68be8..0bd4ce2 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2233,6 +2233,11 @@ static UINT freetype_get_default_glyph( struct gdi_font *font )
+     if ((pOS2 = pFT_Get_Sfnt_Table( ft_face, ft_sfnt_os2 )))
+     {
+         UINT glyph = pOS2->usDefaultChar;
++        /* OS/2 v1 tables (all Windows 2000 era fonts) have no
++           usDefaultChar field. For fonts claiming the JIS codepage,
++           Windows uses the CP932 default character U+FF65 as the
++           default character of Japanese fonts. */
++        if (!glyph && (pOS2->ulCodePageRange1 & (1u << 17))) glyph = 0xff65;
+         if (glyph) freetype_get_glyph_index( font, &glyph, TRUE );
+         return glyph;
+     }
+@@ -3687,6 +3692,12 @@ static BOOL freetype_set_outline_text_metrics( struct gdi_font *font )
+         else
+             TM.tmBreakChar = pOS2->usFirstCharIndex;
+         TM.tmDefaultChar = TM.tmBreakChar - 1;
++        /* OS/2 v1 fonts carry no usDefaultChar; for JIS fonts Windows
++           reports the CP932 default character U+FF65 (measured on
++           MS Gothic / MS UI Gothic / MS Mincho: 0xff65, where Western
++           and symbol fonts report 0x1f). */
++        if (!pOS2->usDefaultChar && (pOS2->ulCodePageRange1 & (1u << 17)))
++            TM.tmDefaultChar = 0xff65;
+     }
+     TM.tmItalic = font->fake_italic ? 255 : ((ft_face->style_flags & FT_STYLE_FLAG_ITALIC) ? 255 : 0);
+     TM.tmUnderlined = font->lf.lfUnderline ? 255 : 0;

@@ -185,11 +185,13 @@ class Manager:
         self.super_codes.discard(0)
         self.shell_keys = 0
         self.shell_combo = None  # keys pressed with the Windows key under a native client
-        self.clipboard_command = None
-        self.snip_script = os.environ.get('WIN4WINE_SNIP_SCRIPT')
-        self.security_script = os.environ.get('WIN4WINE_SECURITY_SCRIPT')
+        self.security_script = (os.environ.get('WIN4WINE_SECURITY_SCRIPT')
+                                if os.environ.get('WIN4WINE_SHELL') == 'win2k' else None)
         self.security = None
         self.delete = self.d.keysym_to_keycode(XK.string_to_keysym('Delete'))
+        self.clipboard_command = None
+        self.snip_script = os.environ.get('WIN4WINE_SNIP_SCRIPT')
+        self.clipboard_history = os.environ.get('WIN4WINE_CLIP_HISTORY') == '1'
         for code in self.super_codes:
             self.root.grab_key(code, X.AnyModifier, True, X.GrabModeAsync, X.GrabModeSync)
         for modifiers in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):
@@ -404,6 +406,8 @@ class Manager:
         caches follow PropertyNotify; geometry follows ConfigureNotify.
         """
         w = c['w']
+        if atom in (None, self.atom('_WIN4WINE_CLASS')):
+            c['shell_taskbar'] = bytes(self.prop(w, '_WIN4WINE_CLASS')).rstrip(b'\0').lower() == b'shell_traywnd'
         if atom in (None, self.atom('_WIN4WINE_HWND')):
             hwnd = self.prop(w, '_WIN4WINE_HWND')
             c['hwnd'] = int(hwnd[0]) if len(hwnd) else 0
@@ -732,7 +736,7 @@ class Manager:
                 return
             if self.snip_script and vk == 0x53 and e.state & X.ShiftMask:
                 self.clipboard_command = self.snip_script
-            elif self.snip_script and vk == 0x56 and not e.state & X.ShiftMask:
+            elif self.clipboard_history and vk == 0x56 and not e.state & X.ShiftMask:
                 self.clipboard_command = 'xfce4-popup-clipman'
             if vk is not None:
                 self.shell_combo.append(vk)
@@ -973,7 +977,7 @@ class Manager:
                 continue
             w = c['w']
             strut = list(self.prop(w, '_NET_WM_STRUT_PARTIAL')) or list(self.prop(w, '_NET_WM_STRUT'))
-            shell_dock = self.win2k and c['hwnd']
+            shell_dock = c.get('shell_taskbar') and c['hwnd']
             if len(strut) >= 4 and not shell_dock:
                 root_insets = [max(a, b) for a, b in zip(root_insets, strut)]
             x, y, width, height = c['geometry'][:4]
@@ -1757,7 +1761,7 @@ class Manager:
                     x, y, width, height, _ = c['geometry']
                 ax, ay, aw, ah = self.client_workarea(c)
                 geometries.append(f'{i:x} {x} {y} {width} {height} {int(c["restore"] is not None)} {ax} {ay} {aw} {ah}\n')
-            elif self.win2k and c['kind'] == 'dock' and c['hwnd']:
+            elif c.get('shell_taskbar') and c['hwnd']:
                 # X keeps the actual taskbar rectangle while Wine rebases
                 # its display coordinates during a RandR primary change.
                 taskbar = (c['hwnd'], *c['geometry'][:4])
@@ -1837,6 +1841,11 @@ class Manager:
                 c = self.clients.get(i)
                 if op == 'desktop-painted' and len(args) == 1:
                     self.setprop(self.root, '_WIN4WINE_DESKTOP_PAINTED', Xatom.WINDOW, [i, int(args[0], 16)])
+                elif op == 'taskbar' and len(args) == 8 and c and c.get('shell_taskbar'):
+                    primary = tuple(map(int, args[:4]))
+                    x, y, width, height = map(int, args[4:])
+                    if primary == next(iter(self.outputs.values()), None) and (x, y, width, height) != c['geometry'][:4]:
+                        self.configure(c, x=x, y=y, width=width, height=height)
                 elif op == 'switch' and c and c['kind'] == 'normal':
                     # Alt+Tab chose this window, which may also be a Wine one.
                     self.focus(c['w'])

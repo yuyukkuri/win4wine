@@ -4,14 +4,15 @@
 
 > [!WARNING]
 > - Windows XP の ISO はご自身で入手してください。利用は自己責任でお願いします（[README の注意](README.md#注意)）。
-> - 実験的なプロジェクトです。導入手順は新規インストールを想定しています。
+> - 実験的なプロジェクトです。確かめているのは、**新しくインストールした Debian 13** に `scripts/setup.sh` で入れた場合だけです。
 >   すでに使っている環境への導入は試していません。導入スクリプトはパッケージを入れ、LightDM の設定を変えることがあります
 >   （下の「2. スクリプトがすること」）。仮想マシンや試験用のマシンで試すことをおすすめします。
 
 ## 必要なもの
 
-- **Debian 13（trixie）または Fedora（x86_64）** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
+- **Debian 13（trixie）amd64** のマシン（実機または仮想マシン）。デスクトップ環境は要りません。
   Arch Linux とその派生（CachyOS など）では、`scripts/setup.sh` が同じパッケージを pacman で入れ、今のディスプレイマネージャのままにします（パッケージの段階より先は未確認）。チェックアウトのパスに空白は使えません。
+  ARM64 のマシンは、下の「ARM64 のマシン（Box64、実験的）」を見てください。
 - **Windows XP Professional SP3（x86）の ISO**（または XP の Windows ディレクトリ）。**日本語版か英語版**です。
   どちらかは ISO から自動で判断します。
 - ネットワーク（パッケージと Wine のソースの取得に使います）と、**40 GB ほどの空き**（Wine のソースとビルド）。
@@ -27,15 +28,6 @@ cd ~/win4wine
 scripts/setup.sh --media /path/to/WindowsXPSP3.iso --greeter
 ```
 
-Fedora では同じ引数を `scripts/setup-fedora.sh` に渡します。DNF で依存パッケージを導入します。
-
-```sh
-scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --greeter
-```
-
-黒翼猫拡張コアのカーネルロード画面を表示するには、利用者が拡張コアを用意し、
-[黒翼猫版の起動画面の手順](docs/win2k.md#セッション設定と通知領域)で適用します。
-
 | オプション | 意味 |
 |---|---|
 | `--media PATH` | XP の ISO または Windows ディレクトリ（必須）。`--shell win7` では Windows 7 SP1 x64 の ISO |
@@ -44,13 +36,11 @@ scripts/setup-fedora.sh --shell win2k --media /path/to/Windows2000SP4.iso --gree
 | `--theme luna\|classic` | 見た目です。`luna`（既定。XP の「Windows XP」のテーマ、XP 形式のスタートメニュー、壁紙 Bliss）か `classic`（XP の「Windows クラシック」のテーマ、クラシック形式のスタートメニュー、壁紙なし）。ReactOS のシェルでは `classic`（既定）、`lautus`、`lunar`、`mizu` |
 | `--dpi N` | 画面の DPI（XP の「DPI 設定」）です。96（通常）、120（大きいサイズ）、または 19〜480 の任意の値。XP のシェル、セッションの Linux のアプリ、ようこそ画面に効きます |
 | `--wayland` | Wayland のセッション「XP Shell (Wine, Wayland)」も入れます（labwc と wlroots をビルドします）。モニターごとの倍率、125%・150% などの倍率が使え、Wayland のアプリにも XP の枠が付きます。`--greeter` と一緒なら、ようこそ画面の既定のセッションになります。**X11 のセッション以上に実験的です**（確かめた範囲が狭く、既知の制限があります。[docs/wayland.md](docs/wayland.md)） |
-| `--wine-install DIR` | 同じディストリビューションで同じパッチを適用してビルドした Wine（`.local/wine-install`）を使います |
+| `--wine-install DIR` | 別の Debian 13 マシンでビルドした Wine（その `.local/wine-install` を写したもの）を使い、ここではビルドしません |
 | `--jobs N` | Wine のビルドの並列数です（既定は CPU の数） |
 | `--no-shadowfb` | 仮想マシンで、X の描き方を変えません（下の「2. スクリプトがすること」の 8） |
 | `--shell reactos` | XP のシェルの代わりに ReactOS のシェルを入れます（`--media` は要りません。下の「ReactOS のシェル」） |
 | `--shell win7` | Windows 7 のシェル（実験的）を入れます。`--media` に Windows 7 の ISO を渡します（下の「Windows 7 のシェル」） |
-| `--shell win2k` | Windows 2000 SP4 のメディアから [Windows 2000 のシェル](docs/win2k.md)を入れます |
-| `--xp-tray-media PATH` | Win2k セッションの Wi-Fi 用に、手元の XP SP3 のメディアから追加の素材を読み出します（任意） |
 | `--lang ja\|en` | ReactOS のシェルの言語です（既定は今のロケールが日本語なら `ja`、ほかは `en`）。作った prefix はその言語のままなので、変えるときは `.local/prefix-reactos` を移してから実行します |
 
 途中で失敗しても、そのまま実行し直せば、済んだ段階は飛ばします。ビルドしたものはすべて、このチェックアウトの `.local/` に入ります。
@@ -99,6 +89,10 @@ scripts/setup.sh --media /path/to/English-XP.iso --greeter
 
 うまく動いたら、`-ja` を付けたフォルダは消して構いません。
 
+## Windows 2000 のシェル
+
+Windows 2000 Professional SP4 のメディアを用意し、`scripts/setup.sh --shell win2k --media PATH` を実行します。LightDM のログオン画面も使う場合は `--greeter` を付けます。[Windows 2000 の導入と設定](docs/win2k.md)
+
 ## ReactOS のシェル
 
 XP の ISO が無いときは、ReactOS のシェル（クラシックの見た目）を入れられます。
@@ -135,6 +129,40 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 - `--theme` はまだ使えません。`--dpi` は使えます。
 - 確かめたのは日本語版の Windows 7 Professional SP1 です。英語版は、日本語版のメディアの文字（MUI）を英語の言語パック（KB2483139）のものに入れ替えて確かめました（英語版のメディアそのものはまだ試していません）。言語はメディアから判断し、英語版では英語のロケール（`en_US.UTF-8`）で入れます。詳しくは [docs/windows7.md](docs/windows7.md) にあります。
 
+## ARM64 のマシン（Box64、実験的）
+
+ARM64 の Linux では、x86-64 用にビルドした Wine を [Box64](https://github.com/ptitSeb/box64) で動かします。
+labwc（`wayland/build.sh`）と Python は、その ARM64 のマシンのものを使います。
+
+- 確かめたのは AYN Thor（Snapdragon 8 Gen 2）の Fedora 44 系の OS で、Box64 0.4.5、Wayland のセッション、ReactOS・
+  英語版の XP・英語版の Windows 7 のシェルです（このリポジトリの 45d7286）。`setup.sh` は使わず、prefix は `prefix/create.py`・
+  `prefix/reactos.py`・`prefix/win7.py`、セッションは自前の起動スクリプトから `session/supervisor.py` で動かしました。labwc は `wayland/build.sh` と同じ版、
+  パッチ、オプションで ARM64 向けにビルドしました。
+  ARM64 の Debian 13 での `setup.sh` は試していません。
+- FEX では、同じ Wine で作った prefix に 32 ビットの DLL（`syswow64`）が揃わず、32 ビットのシェルが動きませんでした
+  （[docs/history/investigations.md](docs/history/investigations.md) の「ARM64 の Box64 と FEX」）。
+
+1. x86-64 の Debian 13 のマシン（またはそこで `scripts/debian.sh` の chroot）で Wine をビルドします（`./wine/build.sh`）。
+2. その `.local/wine-install` と、x86-64 の Debian 13 のファイルシステム（chroot なら `.local/debian`）を ARM64 のマシンに写します。
+   Box64 が自分の ARM64 のものに置き換えないライブラリ（`libgcc_s.so.1` など）は、そこから読みます。
+3. Box64 を入れます（[Box64 のビルドの手引き](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)）。
+4. Box64 で Wine を動かすディレクトリを作ります。
+
+   ```sh
+   scripts/box64-wine.sh /path/to/wine-install .local/wine-box64 \
+       --libs /path/to/debian/usr/lib/x86_64-linux-gnu
+   ```
+
+5. それを Wine として使います。`setup.sh` なら `--wine-install .local/wine-box64` です（ARM64 の Debian 13 では未確認）。
+   手作業で入れるなら（[docs/development.md](docs/development.md) の「手作業での導入」）、`session.json` の `wine` と、prefix の
+   道具の `--wine` に `.local/wine-box64/bin/wine` を渡します。
+
+- `.local/wine-box64/bin/wine` と `wineserver` は、Box64 で Wine の本体を動かす小さなスクリプトです（リンクにはできません。
+  セッションはリンクの先をたどるので、x86-64 の Wine を直接動かして失敗します）。`lib/` と `share/` は Wine のものへのリンクです。
+- Box64 ではシェルの起動が遅くなります。Thor では `session.json` の `readiness_timeout` を 90 にしました。
+- x86-64 の Debian の Python のモジュールを `PYTHONPATH` に入れないでください。ARM64 の Python の GI と合わずに壊れました
+  （`--libs` のライブラリは Box64 だけが使います）。
+
 ## 3. ログインする
 
 ディスプレイマネージャを再起動するか、マシンを再起動してください。
@@ -161,16 +189,20 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `wine`, `prefix` | （setup.sh が書きます） | 使う Wine と prefix の絶対パス |
 | `locale` | `ja_JP.UTF-8`（英語版の XP では `en_US.UTF-8`） | セッションのロケール |
 | `input_method` | `fcitx5`（英語版の XP では無し） | 入力メソッド。省くと起動しません |
-| `linux_font` | `MS UI Gothic`（英語版の XP では `Tahoma`） | Linux のアプリの字体。`null` で変えません |
+| `linux_font` | `MS UI Gothic`（英語版の XP と、英語の ReactOS・Windows 7 のシェルでは `Tahoma`） | Linux のアプリの字体。`null` で変えません |
 | `linux_menu` | `true` | Linux のアプリをスタートメニューに入れます |
 | `welcome_screen` | `true` | ログイン後とログオフ中に XP の画面（Windows 7 のシェルでは「ようこそ」「ログオフしています」など）を出します |
-| `cursor_theme` | シェルに対応する `win4wine-*` | Wine と Linux で共有するカーソルテーマ。`null` で使いません |
+| `cursor_theme` | `win4wine-xp` | カーソルのテーマ。`null` で使いません |
 | `shutdown_command`, `reboot_command` | `systemctl poweroff` / `reboot` | 終了オプションで実行するコマンド |
 | `outputs` | （無し） | Wayland のセッションの、出力ごとの設定。例: `{"HDMI-A-1": {"scale": 1.5}, "DP-1": {"scale": 1, "position": "2560,0"}}`（`mode` も書けます。出力の名前は `wlr-randr` で見られます） |
 | `shell` | `xp` | `reactos` で ReactOS のシェル（`reactos-session.json` に setup.sh が書きます）、`win7` で Windows 7 のシェル（`win7-session.json`） |
 | `primary` | 一番左の出力 | Wayland のセッションで Win32 の主モニターにする出力の名前。XP のデスクトップとタスクバーはここに出ます |
 | `composite` | `true` | Wine の窓の中身を X サーバーに覚えさせます（Composite の自動リダイレクト）。窓を動かしたり閉じたりしたとき、下の Wine の窓が描き直すまで黒く見えることがなくなります。`false` で使いません |
 | `window_snap` | `false` | `true` で窓を画面の半分に寄せられます（Windows 7 の Aero Snap 風。XP には無い機能です）。Win+←/→ で左右の半分、Win+↑ で最大化、Win+↓ で元に戻す・最小化。タイトルバーを画面の左右の端へドラッグすると半分に、上端へドラッグすると最大化します。最大化した窓は、タイトルバーをドラッグすると元の大きさに戻ります。次にログインしたときから効きます |
+| `screen_capture` | `false` | X11 で Win+Shift+S を押して範囲を選び、画像をクリップボードへ送ります。`maim` が必要です |
+| `clipboard_history` | `false` | X11 で Win+V を押して履歴を開きます。`xfce4-clipman` と `xfce4-popup-clipman` が必要です。既存の履歴マネージャーがあればそちらを維持します |
+
+X11 では、画面の端へドラッグしたときのスナップは、その画面の作業領域を使います。四隅へドラッグすると 4 分の 1 の大きさになります。画面の配置・回転・リフレッシュレート・プライマリ・有効／無効は、接続した端子の組み合わせごとに `~/.config/win4wine/display-layout.json` に保存し、次回ログイン時に利用可能なモードを復元します。
 
 ## 見た目と文字の大きさを変える
 

@@ -3,11 +3,14 @@
 autologin reconcile (H52 phases 1-2, H66).
 
 Run: python3 tests/settings_helper.py (no root, no Wine needed).
-The helper runs as a subprocess against temporary stores; the
+The helper runs against isolated temporary stores; the
 sync runs against a stand-in wine and a stand-in pkexec.
 """
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import json
+from types import SimpleNamespace
 import os
 from pathlib import Path
 import pwd
@@ -20,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'session'))
 sys.path.insert(0, str(ROOT / 'greeter'))
 import greeter_sync
+import system_store
 import w2kconfig
 import win4wine_autologin
 
@@ -43,11 +47,39 @@ HELPER = ROOT / 'greeter/win4wine-settings-helper.py'
 ME = pwd.getpwuid(os.getuid()).pw_name
 
 
-def run_helper(env_extra, request):
-    env = dict(os.environ, **env_extra)
-    return subprocess.run([sys.executable, str(HELPER)],
-                          input=json.dumps(request), env=env,
-                          capture_output=True, text=True)
+spec = importlib.util.spec_from_file_location('settings_helper', HELPER)
+helper = importlib.util.module_from_spec(spec)
+with patch.dict(os.environ, {'WIN4WINE_GREETER_CONFIG': '/tmp/test-only-decoy.json',
+                             'WIN4WINE_AUTOLOGIN_SNIPPET': '/tmp/test-only-decoy.conf'}):
+    spec.loader.exec_module(helper)
+    check('privileged stores have fixed destinations',
+          helper.STORES['win2k-greeter']['path'] == Path('/etc/win4wine/win2k-greeter.json')
+          and win4wine_autologin.SNIPPET == Path('/etc/lightdm/lightdm.conf.d/96-win4wine-autologin.conf'))
+
+
+def run_helper(stores, request):
+    # Test the regular entry point without pkexec or access to host files.
+    # Both stores must stay in the test directory even for malformed requests.
+    directory = Path(next(iter(stores.values()))).parent
+    config = Path(stores.get('WIN4WINE_GREETER_CONFIG', directory / 'absent.json'))
+    snippet = Path(stores.get('WIN4WINE_AUTOLOGIN_SNIPPET', directory / '96.conf'))
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = 0
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(system_store, 'CONFIG_ROOT', directory))
+        stack.enter_context(patch.dict(helper.STORES['win2k-greeter'], path=config))
+        stack.enter_context(patch.object(win4wine_autologin, 'SNIPPET', snippet))
+        stack.enter_context(patch.dict(os.environ, {
+            'WIN4WINE_GREETER_CONFIG': str(directory / 'decoy.json'),
+            'WIN4WINE_AUTOLOGIN_SNIPPET': str(directory / 'decoy.conf')}))
+        stack.enter_context(patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(request).encode()))))
+        stack.enter_context(redirect_stdout(stdout))
+        stack.enter_context(redirect_stderr(stderr))
+        try:
+            helper.main()
+        except SystemExit as error:
+            status = error.code
+    return SimpleNamespace(returncode=status, stdout=stdout.getvalue(), stderr=stderr.getvalue())
 
 
 # --- the greeter JSON store -------------------------------------
@@ -100,6 +132,18 @@ with tempfile.TemporaryDirectory() as td:
     check('greeter: refusals wrote nothing',
           path.read_bytes() == before)
 
+    check('environment cannot redirect the greeter store', not (Path(td) / 'decoy.json').exists())
+    link = Path(td) / 'link.json'
+    link.symlink_to(path)
+    r = run_helper({'WIN4WINE_GREETER_CONFIG': str(link)},
+                   {'store': 'win2k-greeter', 'values': {'ctrl_alt_del': False}})
+    check('refuses a symlink even if its contents are valid', r.returncode and link.is_symlink()
+          and path.read_bytes() == before)
+    path.chmod(0o666)
+    r = run_helper(env, {'store': 'win2k-greeter', 'values': {'ctrl_alt_del': False}})
+    check('refuses a group/other writable configuration file', r.returncode and path.read_bytes() == before)
+    path.chmod(0o644)
+
     missing = Path(td) / 'absent.json'
     r = run_helper({'WIN4WINE_GREETER_CONFIG': str(missing)},
                    {'store': 'win2k-greeter',
@@ -151,10 +195,6 @@ with tempfile.TemporaryDirectory() as td, \
     # The same apply logic at module level, with a fake account, so
     # the identity checks and the snippet lifecycle are covered in
     # every environment.
-    spec2 = importlib.util.spec_from_file_location(
-        'settings_helper', HELPER)
-    helper = importlib.util.module_from_spec(spec2)
-    spec2.loader.exec_module(helper)
     fake = pwd.struct_passwd((ME + '-fake', 'x', 1000, 1000, '',
                               str(Path(home_td)), '/bin/sh'))
     real_getpwnam = pwd.getpwnam
@@ -163,8 +203,9 @@ with tempfile.TemporaryDirectory() as td, \
     # The actual registry reader is exercised separately below.
     check_account_prefix = win4wine_autologin.check_account_prefix
     win4wine_autologin.check_account_prefix = lambda *args, **kwargs: True
-    for key, value in env.items():
-        os.environ[key] = value
+    isolated = ExitStack()
+    isolated.enter_context(patch.object(system_store, 'CONFIG_ROOT', td))
+    isolated.enter_context(patch.object(win4wine_autologin, 'SNIPPET', snippet))
     try:
         snippet.write_text('[Seat:*]\nautologin-user=admin\n')
         try:
@@ -210,8 +251,7 @@ with tempfile.TemporaryDirectory() as td, \
     finally:
         helper.pwd.getpwnam = real_getpwnam
         win4wine_autologin.check_account_prefix = check_account_prefix
-        for key in env:
-            del os.environ[key]
+        isolated.close()
         snippet.unlink(missing_ok=True)
 
     for label, values in (

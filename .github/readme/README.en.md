@@ -17,9 +17,9 @@
 
 ## Try the Windows 2000 shell in this fork
 
-The [`win2k-integration` branch](https://github.com/yuyukkuri/win4wine/tree/win2k-integration) lets you try Windows 2000 Explorer and the logon screen with a Windows 2000 Professional SP4 ISO. It also supports basic Control Panel applets, Wi-Fi, Bluetooth, battery and volume controls in the notification area, and startup and shutdown screens. To use the optional BlackWingCat startup screen, supply the BlackWingCat Extended Kernel package.
+This fork’s `master` branch lets you try Windows 2000 Explorer and the logon screen with a Windows 2000 Professional SP4 ISO. It also supports basic Control Panel applets, Wi-Fi, Bluetooth, battery and volume controls in the notification area, and startup and shutdown screens. To use the optional BlackWingCat startup screen, supply the BlackWingCat Extended Kernel package.
 
-Use `scripts/setup.sh --shell win2k` on Debian or Arch Linux, or `scripts/setup-fedora.sh --shell win2k` on Fedora. [Installation instructions](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/INSTALL.md#1-まとめて入れる) · [Windows 2000 shell details](https://github.com/yuyukkuri/win4wine/blob/win2k-integration/docs/win2k.md) · [Upstream proposal (PR #14)](https://github.com/mikuta0407/win4wine/pull/14)
+Use `scripts/setup.sh --shell win2k` on Debian, Arch Linux or Fedora. [Installation instructions](https://github.com/yuyukkuri/win4wine/blob/master/INSTALL.md#1-まとめて入れる) · [Windows 2000 shell details](https://github.com/yuyukkuri/win4wine/blob/master/docs/win2k.md) · [Upstream proposal (PR #14)](https://github.com/mikuta0407/win4wine/pull/14)
 
 > [!IMPORTANT]
 > **This is a personal, experimental project**, not a finished product for daily use.
@@ -183,6 +183,8 @@ The design documents are in Japanese; [docs/README.md](../../docs/README.md) lis
   sounds, keyboard layouts, XP's own notification area icons, the Start menu's left column, Internet Explorer 6 and
   Windows Media Player 9, the welcome screen while the shell starts, caption animation and small icons, Arch Linux
   support, `xp.sh` and more.
+- [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in Wine 0094).
+- [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
 
 ## License
 
