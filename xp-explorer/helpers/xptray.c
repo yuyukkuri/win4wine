@@ -900,8 +900,13 @@ static HMODULE xp_module(const WCHAR *file)
     HMODULE module;
     for (unsigned i = 0; i < count; i++)
         if (!wcscmp(loaded[i].file, file)) return loaded[i].module;
-    swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", file);
-    module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    module = standalone && !wcscmp(file, L"netshell.dll") ?
+        LoadLibraryExW(L"C:\\win2k\\res\\netshell.dll", NULL, LOAD_LIBRARY_AS_DATAFILE) : NULL;
+    if (!module)
+    {
+        swprintf(path, MAX_PATH, L"C:\\xp\\tray\\%ls", file);
+        module = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    }
     if (module && count < ARRAYSIZE(loaded))
     {
         loaded[count].file = file;
@@ -1151,7 +1156,7 @@ static void net_status_update(void)
     SetDlgItemTextW(net_general, 1009, text);
     ShowWindow(GetDlgItem(net_general, 1043), sheet.wireless ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(net_general, 1044), sheet.wireless ? SW_SHOW : SW_HIDE);
-    if (sheet.wireless && (old = (HBITMAP)SendDlgItemMessageW(net_general, 1044, STM_SETIMAGE, IMAGE_BITMAP,
+    if (sheet.wireless && GetDlgItem(net_general, 1044) && (old = (HBITMAP)SendDlgItemMessageW(net_general, 1044, STM_SETIMAGE, IMAGE_BITMAP,
                                                           (LPARAM)signal_bitmap(sheet.up > 0 ? sheet.signal : 0))))
         DeleteObject(old);
     swprintf(directory, MAX_PATH, L"Z:\\sys\\class\\net\\%ls\\statistics", sheet.name);
@@ -1219,17 +1224,27 @@ static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wpara
         }
         /* The signal bars go on the Signal Strength row, in the value column;
          * the Errors row is XP's for dial-up connections only. */
-        GetWindowRect(GetDlgItem(dialog, 1043), &label);
-        GetWindowRect(GetDlgItem(dialog, 1007), &value);
-        MapWindowPoints(NULL, dialog, (POINT *)&label, 2);
-        MapWindowPoints(NULL, dialog, (POINT *)&value, 2);
-        SetWindowPos(GetDlgItem(dialog, 1044), NULL, value.left, label.top, 26, 13, SWP_NOZORDER);
+        if (GetDlgItem(dialog, 1044) && GetWindowRect(GetDlgItem(dialog, 1043), &label) &&
+            GetWindowRect(GetDlgItem(dialog, 1007), &value))
+        {
+            MapWindowPoints(NULL, dialog, (POINT *)&label, 2);
+            MapWindowPoints(NULL, dialog, (POINT *)&value, 2);
+            SetWindowPos(GetDlgItem(dialog, 1044), NULL, value.left, label.top, 26, 13, SWP_NOZORDER);
+        }
+        if (standalone) SetTimer(dialog, TIMER_POLL, 1000, NULL);
         ShowWindow(GetDlgItem(dialog, 1027), SW_HIDE);
         ShowWindow(GetDlgItem(dialog, 1012), SW_HIDE);
         ShowWindow(GetDlgItem(dialog, 1013), SW_HIDE);
         net_status_update();
         return TRUE;
     }
+    case WM_TIMER:
+        if (wparam == TIMER_POLL)
+        {
+            poll_network(FALSE);
+            net_status_update();
+        }
+        return TRUE;
     case WM_COMMAND:
         if (LOWORD(wparam) == 1026) run_settings(CMD_NETWORK_SETTINGS);
         else if (LOWORD(wparam) == 1025)
@@ -1243,6 +1258,10 @@ static INT_PTR CALLBACK net_general_proc(HWND dialog, UINT message, WPARAM wpara
         }
         return TRUE;
     case WM_DESTROY:
+        {
+            HBITMAP bars = (HBITMAP)SendDlgItemMessageW(dialog, 1044, STM_SETIMAGE, IMAGE_BITMAP, 0);
+            if (bars) DeleteObject(bars);
+        }
         net_general = NULL;
         return TRUE;
     }
@@ -1319,7 +1338,7 @@ static INT_PTR CALLBACK net_support_proc(HWND dialog, UINT message, WPARAM wpara
             spawn(script, NULL);
         }
         else if (LOWORD(wparam) == 1062)
-            DialogBoxParamW(xp_module(L"netshell.dll"), MAKEINTRESOURCEW(1807), dialog, net_details_proc, (LPARAM)dialog);
+            DialogBoxParamW((HMODULE)GetWindowLongPtrW(dialog, GWLP_HINSTANCE), MAKEINTRESOURCEW(1807), dialog, net_details_proc, (LPARAM)dialog);
         return TRUE;
     case WM_DESTROY:
         net_support = NULL;
@@ -1367,6 +1386,9 @@ static void show_network_status(const WCHAR *device, const WCHAR *label)
     pages[0].pfnDlgProc = net_general_proc;
     pages[1].pszTemplate = MAKEINTRESOURCEW(1806);
     pages[1].pfnDlgProc = net_support_proc;
+    /* Win2k's media has the General page. The Support page arrived in XP. */
+    HMODULE support = netshell;
+    pages[1].hInstance = support;
     if (label && label[0]) lstrcpynW(name, label, ARRAYSIZE(name));
     else if (sheet.wireless) xp_text(L"xpsp2res.dll", 16022, L"Wireless Network Connection", name, ARRAYSIZE(name));
     else xp_text(L"netshell.dll", 1811, L"Local Area Connection", name, ARRAYSIZE(name));
@@ -1375,9 +1397,10 @@ static void show_network_status(const WCHAR *device, const WCHAR *label)
     header.dwFlags = PSH_PROPSHEETPAGE | PSH_MODELESS | PSH_NOAPPLYNOW | PSH_NOCONTEXTHELP;
     header.hInstance = netshell;
     header.pszCaption = title;
-    header.nPages = 2;
+    header.nPages = support && FindResourceW(support, MAKEINTRESOURCEW(1806), (LPCWSTR)RT_DIALOG) ? 2 : 1;
     header.ppsp = pages;
-    net_sheet = (HWND)PropertySheetW(&header);
+    INT_PTR result = PropertySheetW(&header);
+    net_sheet = result == -1 ? NULL : (HWND)result;
     if (net_sheet)
     {
         /* XP's status sheet has a single Close button. */
@@ -1689,7 +1712,7 @@ static LRESULT CALLBACK connections_proc(HWND hwnd, UINT message, WPARAM wparam,
         connection_images = NULL;
         connections_window = connections_list = connections_hint = connections_connect = NULL;
         connection_count = 0;
-        if (standalone && !wireless_window) PostQuitMessage(0);
+        if (standalone && !wireless_window && !net_sheet) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -2374,7 +2397,7 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         wireless_window = wireless_list = wireless_hint = wireless_connect_button = NULL;
         wireless_count = 0;
         wireless_connect_started = 0;
-        if (standalone && !connections_window) PostQuitMessage(0);
+        if (standalone && !connections_window && !net_sheet) PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -2597,6 +2620,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
                 DestroyWindow(net_sheet);
                 net_sheet = NULL;
                 sheet.name[0] = 0;
+                if (standalone && !connections_window && !wireless_window) PostQuitMessage(0);
             }
             continue;
         }
