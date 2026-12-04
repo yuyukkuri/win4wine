@@ -37,6 +37,7 @@ compile "$root/.local/bridge/win2k-system.exe" "$root/prefix/win2k-system.c" -mw
 compile "$root/.local/bridge/session-end.exe" "$root/session/session-end.c" -mwindows -luser32
 compile "$root/.local/bridge/win2k-defaults.exe" "$root/prefix/win2k-defaults.c" -lsetupapi -lshell32
 compile "$root/.local/bridge/win2k-control.cpl" "$root/prefix/win2k-control.c" -shared -Wl,--kill-at -lshell32 -luser32
+compile "$root/.local/bridge/snip.exe" "$root/session/snip.c" -mwindows -lshell32 -luser32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's
 # most used programs, and the stand-in iexplore.exe that opens the Linux browser.
